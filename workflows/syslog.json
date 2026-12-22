@@ -1,0 +1,1324 @@
+{
+  "name": "Live Syslog Observation - OFFICIAL",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "w6-syslog-live-observe",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        800
+      ],
+      "id": "164a5aac-bc52-4d67-8ad8-b0d8450e69e8",
+      "name": "Webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH timed_events AS (\n    SELECT e.*,\n           CASE\n               WHEN split_part(e.raw_message, ' ', 1) ~\n                    '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'\n                AND pg_input_is_valid(\n                    split_part(e.raw_message, ' ', 1),\n                    'timestamptz'\n                )\n               THEN split_part(e.raw_message, ' ', 1)::timestamptz\n           END AS syslog_at\n    FROM events AS e\n    WHERE e.event_source = 'W6_RSYSLOG_FILE'\n      AND e.is_simulated = false\n),\ntarget AS (\n  SELECT e.event_id, i.incident_id, e.syslog_at,\n           split_part(e.raw_message, ' ', 2) AS switch_ip,\n           replace(p.parts[1], 'Et0/', 'Ethernet0/') AS port_name\n    FROM timed_events e\n    JOIN incidents i ON i.event_id = e.event_id\n    CROSS JOIN LATERAL (\n        SELECT regexp_match(\n            e.raw_message,\n            '%(?:LINK-3-UPDOWN|LINK-5-CHANGED): Interface (Ethernet0/[0-3]|Et0/[0-3]), changed state to (?:administratively )?(up|down)(?:[[:space:]]|$)'\n        ) AS parts\n    ) p\n    WHERE e.event_id = $1::bigint\n      AND i.incident_id = $2::bigint\n      AND e.event_source = 'W6_RSYSLOG_FILE'\n      AND e.is_simulated = false\n      AND i.mode = 'OBSERVE'\n      AND i.decision = 'ALERT_ONLY'\n      AND p.parts IS NOT NULL\n      AND e.syslog_at IS NOT NULL\n),\nrecent AS (\n    SELECT e.event_id, e.syslog_at, p.parts[2] AS link_state\n    FROM target t\n    JOIN timed_events e\n      ON e.syslog_at >= t.syslog_at - interval '60 seconds'\n     AND (\n         e.syslog_at < t.syslog_at\n         OR (e.syslog_at = t.syslog_at AND e.event_id <= t.event_id)\n     )\n    CROSS JOIN LATERAL (\n        SELECT regexp_match(\n            e.raw_message,\n            '%(?:LINK-3-UPDOWN|LINK-5-CHANGED): Interface (Ethernet0/[0-3]|Et0/[0-3]), changed state to (?:administratively )?(up|down)(?:[[:space:]]|$)'\n        ) AS parts\n    ) p\n    WHERE e.event_source = 'W6_RSYSLOG_FILE'\n      AND e.is_simulated = false\n      AND split_part(e.raw_message, ' ', 2) = t.switch_ip\n      AND p.parts IS NOT NULL\n      AND replace(p.parts[1], 'Et0/', 'Ethernet0/') = t.port_name\n),\nordered AS (\n    SELECT link_state,\n           lag(link_state) OVER (ORDER BY syslog_at, event_id) AS previous_state\n    FROM recent\n),\nscore AS (\n    SELECT count(*) FILTER (\n               WHERE previous_state IS NOT NULL\n                AND previous_state <> link_state\n           ) AS state_changes,\n           coalesce(bool_or(link_state = 'up'), false) AS has_up,\n           coalesce(bool_or(link_state = 'down'), false) AS has_down\n    FROM ordered\n)\nSELECT t.event_id, t.incident_id, t.switch_ip, t.port_name,\n       s.state_changes, s.has_up, s.has_down,\n       (s.state_changes >= 3 AND s.has_up AND s.has_down) AS is_flapping\nFROM target t CROSS JOIN score s;",
+        "options": {
+          "queryReplacement": "={{ [$json.event_id, $json.incident_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        800,
+        1312
+      ],
+      "id": "d0ed04d1-3aac-4b8b-9218-2b9eed5a41b0",
+      "name": "Classify interface flapping - read only",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH parsed AS (\n    SELECT e.event_id,\n           split_part(e.raw_message, ' ', 1) AS stamp,\n           split_part(e.raw_message, ' ', 2) AS switch_ip,\n           regexp_match(\n               e.raw_message,\n               '%(?:LINK-3-UPDOWN|LINK-5-CHANGED): Interface (Ethernet0/[0-3]|Et0/[0-3]), changed state to (?:administratively )?(up|down)(?:[[:space:]]|$)'\n           ) AS parts\n    FROM events AS e\n    WHERE e.event_source = 'W6_RSYSLOG_FILE'\n      AND e.is_simulated = false\n),\ntimed_events AS (\n    SELECT event_id, switch_ip,\n           replace(parts[1], 'Et0/', 'Ethernet0/') AS port_name,\n           parts[2] AS link_state,\n           CASE\n               WHEN stamp ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'\n                AND pg_input_is_valid(stamp, 'timestamptz')\n               THEN stamp::timestamptz\n           END AS syslog_at\n    FROM parsed\n    WHERE parts IS NOT NULL\n),\ntarget AS (\n    SELECT e.*, i.incident_id\n    FROM timed_events AS e\n    JOIN incidents AS i ON i.event_id = e.event_id\n    WHERE i.incident_id = $1\n      AND e.event_id = $2\n      AND e.syslog_at IS NOT NULL\n      AND i.mode = 'OBSERVE'\n      AND i.decision = 'ALERT_ONLY'\n      AND i.status = 'NEW'\n      AND i.decision_reason = 'Forwarded interface state-change log; alert only'\n),\nordered AS (\n    SELECT e.link_state,\n           lag(e.link_state) OVER (\n               ORDER BY e.syslog_at, e.event_id\n           ) AS previous_state\n    FROM target AS t\n    JOIN timed_events AS e\n      ON e.switch_ip = t.switch_ip\n     AND e.port_name = t.port_name\n     AND e.syslog_at >= t.syslog_at - interval '60 seconds'\n     AND (e.syslog_at, e.event_id) <= (t.syslog_at, t.event_id)\n),\nscore AS (\n    SELECT count(*) FILTER (\n               WHERE previous_state <> link_state\n           ) AS state_changes,\n           bool_or(link_state = 'up') AS has_up,\n           bool_or(link_state = 'down') AS has_down\n    FROM ordered\n)\nUPDATE incidents AS i\nSET status = 'REVIEWED',\n    decision_reason = 'INTERFACE_FLAPPING: at least 3 state transitions in 60 seconds'\nFROM target AS t\nCROSS JOIN score AS s\nWHERE i.incident_id = t.incident_id\n  AND i.event_id = t.event_id\n  AND i.status = 'NEW'\n  AND s.state_changes >= 3\n  AND s.has_up\n  AND s.has_down\n  AND NOT EXISTS (\n      SELECT 1\n      FROM timed_events AS prev\n      JOIN incidents AS pi ON pi.event_id = prev.event_id\n      WHERE prev.switch_ip = t.switch_ip\n        AND prev.port_name = t.port_name\n        AND prev.syslog_at >= t.syslog_at - interval '60 seconds'\n        AND (prev.syslog_at, prev.event_id) < (t.syslog_at, t.event_id)\n        AND pi.mode = 'OBSERVE'\n        AND pi.decision = 'ALERT_ONLY'\n        AND pi.status = 'REVIEWED'\n        AND pi.decision_reason = 'INTERFACE_FLAPPING: at least 3 state transitions in 60 seconds'\n  )\nRETURNING i.incident_id, i.event_id, i.status, i.decision, i.decision_reason;",
+        "options": {
+          "queryReplacement": "={{ [$json.incident_id, $json.event_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1328,
+        1312
+      ],
+      "id": "e0bb795d-0251-4947-8311-bd28507390ca",
+      "name": "Mark flapping alert",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "5d5bc750-7799-48de-8292-99ca48883aef",
+              "leftValue": "={{ Number($json.incident_id) > 0 && Number($json.event_id) > 0 && $json.status === 'REVIEWED' && $json.decision === 'ALERT_ONLY' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1584,
+        1312
+      ],
+      "id": "6a3c7803-272b-43e8-a736-ff589aafd6b5",
+      "name": "Check Incident Flapping"
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_CHAT_ID",
+        "text": "=[FLAPPING] Network Port Flapping Detected\nIncident #{{ $json.incident_id }} · Event #{{ $json.event_id }}\nReason: {{ $json.decision_reason }}\nAction: {{ $json.decision }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1840,
+        1312
+      ],
+      "id": "4b8fa38b-6359-4306-9fc1-30c04a80adc1",
+      "name": "Send flapping alert",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH original_rows AS (\nSELECT\n    t.event_id AS anchor_event_id,\n    t.source_device_id,\n    t.source_ip,\n    count(DISTINCT e.event_key) AS failures_60s,\n    array_agg(e.event_id ORDER BY e.reported_at, e.event_id) AS matched_event_ids\nFROM events AS t\nJOIN events AS e\n  ON e.source_device_id = t.source_device_id\n AND e.source_ip = t.source_ip\n AND e.event_source = t.event_source\n AND e.event_type = t.event_type\n AND e.is_simulated = false\n AND e.reported_at BETWEEN t.reported_at - interval '60 seconds'\n                       AND t.reported_at\nWHERE t.event_id = $1\n  AND t.event_source = 'W6_RSYSLOG_FILE'\n  AND t.event_type = 'VTY_LOGIN_FAILED'\n  AND t.is_simulated = false\nGROUP BY t.event_id, t.source_device_id, t.source_ip\n), points AS (\n SELECT o.*, CASE\n   WHEN failures_60s IS NULL OR failures_60s < 0 OR source_ip IS NULL\n     OR (source_device_id IS NOT NULL) IS NOT TRUE THEN NULL\n   WHEN failures_60s = 0 THEN 0\n   WHEN failures_60s >= 5 THEN 100\n   ELSE 20 * failures_60s::integer + 10\n END AS risk_score\n FROM original_rows o\n), rated AS (\n SELECT p.*, CASE WHEN risk_score IS NULL THEN 'REVIEW'\n   WHEN risk_score < 40 THEN 'LOW'\n   WHEN risk_score < 60 THEN 'MEDIUM'\n   WHEN risk_score < 80 THEN 'HIGH'\n   ELSE 'CRITICAL' END AS risk_level,\n   'auth_v1'::text AS risk_version\n FROM points p\n), saved AS (\n UPDATE public.events e SET\n   failures_60s = r.failures_60s::integer,\n   risk_score = r.risk_score,\n   risk_level = r.risk_level,\n   risk_version = r.risk_version\n FROM rated r\n WHERE e.event_id = r.anchor_event_id AND e.is_simulated IS FALSE\n   AND e.risk_version IS NULL\n RETURNING e.event_id\n)\nSELECT * FROM rated;",
+        "options": {
+          "queryReplacement": "={{ [$json.event_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        800,
+        800
+      ],
+      "id": "ed65768d-258a-44e5-b7c1-79a306544bec",
+      "name": "Count VTY in 60s"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "bca24ca1-7675-4ed6-8ae0-57c6b6d0ed81",
+              "leftValue": "={{ Number($json.failures_60s) }}",
+              "rightValue": 3,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1072,
+        800
+      ],
+      "id": "c3bfd32d-7a0e-4218-8062-4ac4e0059438",
+      "name": "VTY >= 3 failures (60s)?",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a3fd83b5-a2d1-43b8-a7bb-a48724f8232b",
+              "leftValue": "={{ $json.is_flapping }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1072,
+        1312
+      ],
+      "id": "2312ef32-4a1e-4214-8077-8b23712a5de4",
+      "name": "flapping = true?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.incidents (event_id, mode, decision, status, decision_reason)\nSELECT\n    t.event_id,\n    'OBSERVE',\n    'PENDING',\n    'NEW',\n    'VTY_LOGIN_FAILED_3_IN_60S'\nFROM public.events AS t\nWHERE t.event_id = $1::bigint\n  AND t.event_source = 'W6_RSYSLOG_FILE'\n  AND t.event_type = 'VTY_LOGIN_FAILED'\n  AND t.is_simulated = false\n  AND (\n      SELECT count(DISTINCT e.event_key)\n      FROM public.events AS e\n      WHERE e.source_device_id = t.source_device_id\n        AND e.source_ip = t.source_ip\n        AND e.event_source = t.event_source\n        AND e.event_type = t.event_type\n        AND e.is_simulated = false\n        AND e.reported_at BETWEEN t.reported_at - interval '60 seconds'\n                              AND t.reported_at\n  ) >= 3\nON CONFLICT (event_id) DO NOTHING\nRETURNING incident_id, event_id, mode, decision, status, decision_reason;",
+        "options": {
+          "queryReplacement": "={{ [$json.anchor_event_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1328,
+        800
+      ],
+      "id": "47f6363e-fe7e-4d5f-aae5-559d34173cea",
+      "name": "Mark incident VTY - OBSERVE"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH base AS MATERIALIZED (\n    SELECT i.incident_id, e.event_id, e.source_device_id, e.source_ip,\n           e.source_mac, e.raw_message, i.decision, i.decision_reason,\n           CASE WHEN e.event_source = 'WAZUH_MANAGER' THEN e.raw_message::jsonb ->> 'id' END AS wazuh_alert_id\n    FROM public.incidents AS i\n    JOIN public.events AS e ON e.event_id = i.event_id\n    WHERE e.event_id = $1::bigint AND i.incident_id = $2::bigint\n      AND e.event_source = 'W6_RSYSLOG_FILE' AND e.event_type = 'PSECURE_VIOLATION'\n      AND e.is_simulated IS FALSE\n      AND i.mode = 'OBSERVE' AND i.status = 'NEW' AND i.decision = 'ALERT_ONLY'\n      AND i.decision_reason = 'Forwarded port-security violation; alert only'\n      \n      AND NOT EXISTS (SELECT 1 FROM public.actuator_actions AS a\n                      WHERE a.incident_id = i.incident_id AND a.mode = 'APPLY')\n    FOR UPDATE OF i\n), context AS (\n    SELECT b.*, match.mapping_count, m.mapping_id, m.port_id, m.valid_until,\n           m.endpoint_mac, p.device_id, p.port_name, p.port_type, p.policy_status,\n           coalesce(d.hostname, src_d.hostname) AS switch_name, d.device_role,\n           protected.port_id AS protected_id, eligible.port_id AS eligible_id\n           , obs.observed_count, observed.port_name AS observed_port, observed.port_id AS observed_port_id, observed_protected.port_id AS observed_protected_id, observed_eligible.port_id AS observed_eligible_id, observed.port_type AS observed_port_type, observed.policy_status AS observed_policy_status\n    FROM base AS b\n    LEFT JOIN LATERAL (\n        SELECT count(*) AS mapping_count, min(m.mapping_id) AS only_mapping_id\n        FROM public.endpoint_mappings AS m WHERE m.endpoint_mac = b.source_mac AND m.is_active IS TRUE\n    ) AS match ON true\n    LEFT JOIN public.endpoint_mappings AS m\n      ON match.mapping_count = 1 AND m.mapping_id = match.only_mapping_id\n    LEFT JOIN public.switch_ports AS p ON p.port_id = m.port_id\n    LEFT JOIN public.network_devices AS d ON d.device_id = p.device_id\n    LEFT JOIN public.network_devices AS src_d ON src_d.device_id = b.source_device_id\n    LEFT JOIN public.protected_ports AS protected ON protected.port_id = p.port_id\n    LEFT JOIN public.quarantine_eligible_ports AS eligible ON eligible.port_id = p.port_id\n    \n    LEFT JOIN LATERAL (\n        SELECT count(*) AS observed_count, min(p.port_id) AS observed_port_id\n        FROM public.switch_ports AS p\n        WHERE p.device_id = b.source_device_id\n          AND p.port_name = replace(\n            substring(b.raw_message FROM ' on port ((?:Ethernet|Et)0/[0-3])[.][[:space:]]*$'),\n            'Et0/', 'Ethernet0/')\n    ) AS obs ON true\n    LEFT JOIN public.switch_ports AS observed ON observed.port_id = obs.observed_port_id\n    LEFT JOIN public.protected_ports AS observed_protected ON observed_protected.port_id = observed.port_id\n    LEFT JOIN public.quarantine_eligible_ports AS observed_eligible ON observed_eligible.port_id = observed.port_id\n\n), checked AS (\n    SELECT context.*,\n        CASE \n            WHEN observed_count <> 1 THEN 'REVIEW_OBSERVED_PORT'\n            WHEN observed_protected_id IS NOT NULL THEN 'DENY_PROTECTED'\n            WHEN observed_port_type IS DISTINCT FROM 'ACCESS'\n              OR observed_policy_status IS DISTINCT FROM 'ELIGIBLE'\n              OR observed_eligible_id IS NULL THEN 'DENY_NOT_ELIGIBLE'\n            WHEN source_mac IS NULL THEN 'REVIEW_SOURCE_MAC'\n\n            WHEN mapping_count = 0 THEN 'DENY_NO_MAPPING'\n            WHEN mapping_count <> 1 THEN 'REVIEW_AMBIGUOUS_MAPPING'\n            WHEN valid_until <= statement_timestamp() THEN 'DENY_EXPIRED_MAPPING'\n            WHEN protected_id IS NOT NULL THEN 'DENY_PROTECTED'\n            WHEN eligible_id IS NULL OR port_type IS DISTINCT FROM 'ACCESS'\n              OR policy_status IS DISTINCT FROM 'ELIGIBLE' THEN 'DENY_NOT_ELIGIBLE'\n            WHEN port_id IS DISTINCT FROM observed_port_id THEN 'DENY_PORT_MISMATCH'\n            WHEN device_role IS DISTINCT FROM 'SWITCH' THEN 'REVIEW_TARGET_DEVICE'\n            \n            ELSE 'DRY_RUN_CANDIDATE'\n        END AS evaluated_reason\n    FROM context\n), recorded AS (\n    UPDATE public.incidents AS i\n    SET decision = 'DENY', decision_reason = c.evaluated_reason,\n        mapping_id = c.mapping_id, decided_at = statement_timestamp()\n    FROM checked AS c\n    WHERE i.incident_id = c.incident_id AND i.event_id = c.event_id\n      AND c.evaluated_reason LIKE 'DENY\\_%' ESCAPE '\\'\n    RETURNING i.incident_id, i.decision, i.decision_reason, i.mapping_id\n)\nSELECT 'PSEC'::text AS scenario, c.event_id, c.incident_id, c.source_ip, c.source_ip AS login_source_ip,\n       c.source_mac, c.mapping_id, c.port_id, c.endpoint_mac, c.valid_until,\n       c.device_id, c.switch_name, c.port_name,\n       c.observed_port,\n       c.wazuh_alert_id, c.mapping_count,\n       coalesce(r.decision, c.decision) AS decision,\n       coalesce(r.decision_reason, c.evaluated_reason) AS decision_reason,\n       CASE WHEN r.incident_id IS NOT NULL THEN 'DENY'\n            WHEN c.evaluated_reason = 'DRY_RUN_CANDIDATE' THEN 'DRY_RUN_CANDIDATE'\n            ELSE 'REVIEW' END AS policy_route\nFROM checked AS c LEFT JOIN recorded AS r ON r.incident_id = c.incident_id;\n",
+        "options": {
+          "queryReplacement": "={{ [ $json.event_id, $json.incident_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        800,
+        352
+      ],
+      "id": "a250dbb9-e381-45b8-96f6-726b8390e6ea",
+      "name": "PSEC - Find dry-run candidate",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://172.18.0.1:8088/execute",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  incident_id: String($json.incident_id),\n  switch: $json.switch_name,\n  port: $json.observed_port,\n  action: \"quarantine\",\n  mode: \"dry-run\"\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1328,
+        352
+      ],
+      "id": "b0995bee-d3b9-42d7-b845-81c6e34622f6",
+      "name": "PSEC - Request actuator dry-run"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n    SELECT $1::jsonb AS result,\n           $2::bigint AS expected_incident,\n           $3::text AS expected_switch,\n           $4::text AS expected_port,\n           $5::text AS execution_id\n)\nINSERT INTO public.actuator_actions (\n    incident_id, action_at, switch_name, port_name, action, mode,\n    target_vlan, actuator_status, verified, reason, source_ref, source_record\n)\nSELECT expected_incident,\n       (result ->> 'timestamp_utc')::timestamptz,\n       expected_switch,\n       expected_port,\n       'quarantine',\n       'DRY_RUN',\n       (result ->> 'target_vlan')::integer,\n       result ->> 'status',\n       false,\n       result ->> 'reason',\n       'n8n:live-syslog:psec-dry-run',\n       execution_id || ':' || expected_incident::text\nFROM input\nWHERE result ->> 'incident_id' = expected_incident::text\n  AND result ->> 'switch' = expected_switch\n  AND result ->> 'raw_port' = expected_port\n  AND result ->> 'action' = 'quarantine'\n  AND result ->> 'mode' = 'DRY_RUN'\n  AND result -> 'verified' = 'false'::jsonb\n  AND NULLIF(result ->> 'status', '') IS NOT NULL\n  AND NULLIF(result ->> 'timestamp_utc', '') IS NOT NULL\n  AND NULLIF(execution_id, '') IS NOT NULL\n  AND (\n      result ->> 'target_vlan' = '999'\n      OR (\n          result -> 'target_vlan' = 'null'::jsonb\n          AND result ->> 'status' <> 'DRY_RUN_READY'\n      )\n  )\nON CONFLICT (source_ref, source_record) DO NOTHING\nRETURNING action_id, incident_id, actuator_status, target_vlan, verified;",
+        "options": {
+          "queryReplacement": "={{ [   JSON.stringify($json),   $('PSEC - Find dry-run candidate').item.json.incident_id,   $('PSEC - Find dry-run candidate').item.json.switch_name,   $('PSEC - Find dry-run candidate').item.json.observed_port,   String($execution.id) ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1584,
+        352
+      ],
+      "id": "2057100e-b4c3-4802-bc05-18c15f3dd8ba",
+      "name": "PSEC - Record actuator dry-run"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "b41928e8-c33e-4fd1-be86-ae4fb954dd9d",
+              "leftValue": "={{ $json.actuator_status === 'DRY_RUN_READY'    && $json.verified === false    && Number($json.target_vlan) === 999    && /^[1-9]\\d*$/.test(String($json.action_id))    && /^[1-9]\\d*$/.test(String($json.incident_id)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1840,
+        352
+      ],
+      "id": "faba5d81-1b62-44c8-855d-b42949fc4089",
+      "name": "PSEC - Ready for apply check?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH candidate AS (\n    SELECT i.incident_id, e.event_id, e.source_mac,\n           d.hostname AS switch_name, p.port_id, p.port_name\n    FROM public.actuator_actions AS dry\n    JOIN public.incidents AS i ON i.incident_id = dry.incident_id\n    JOIN public.events AS e ON e.event_id = i.event_id\n    JOIN public.network_devices AS d ON d.device_id = e.source_device_id\n    JOIN public.switch_ports AS p\n      ON p.device_id = d.device_id\n     AND p.port_name = replace(\n           substring(e.raw_message FROM\n             ' on port ((?:Ethernet|Et)0/[0-3])[.][[:space:]]*$'),\n           'Et0/', 'Ethernet0/'\n         )\n    WHERE dry.action_id = $1::bigint\n      AND i.incident_id = $2::bigint\n      AND dry.source_ref = 'n8n:live-syslog:psec-dry-run'\n      AND dry.action = 'quarantine'\n      AND dry.mode = 'DRY_RUN'\n      AND dry.actuator_status = 'DRY_RUN_READY'\n      AND dry.target_vlan = 999\n      AND dry.verified IS FALSE\n      AND dry.switch_name = d.hostname\n      AND dry.port_name = p.port_name\n      AND e.event_source = 'W6_RSYSLOG_FILE'\n      AND e.event_type = 'PSECURE_VIOLATION'\n      AND e.is_simulated IS FALSE\n      AND i.mode = 'OBSERVE'\n      AND i.decision = 'ALERT_ONLY'\n      AND p.port_type = 'ACCESS'\n      AND p.policy_status = 'ELIGIBLE'\n      AND EXISTS (\n          SELECT 1 FROM public.quarantine_eligible_ports AS q\n          WHERE q.port_id = p.port_id\n      )\n      AND NOT EXISTS (\n          SELECT 1 FROM public.protected_ports AS x\n          WHERE x.port_id = p.port_id\n      )\n      AND NOT EXISTS (\n          SELECT 1 FROM public.actuator_actions AS a\n          WHERE a.incident_id = i.incident_id\n            AND a.action = 'quarantine'\n            AND a.mode = 'APPLY'\n      )\n),\nmatches AS (\n    SELECT c.*, m.mapping_id, m.port_id AS mapped_port_id,\n           count(*) OVER (PARTITION BY c.incident_id) AS match_count\n    FROM candidate AS c\n    JOIN public.endpoint_mappings AS m\n      ON m.endpoint_mac = c.source_mac\n     AND m.is_active IS TRUE\n     AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())\n)\nINSERT INTO public.actuator_actions (\n    incident_id, action_at, switch_name, port_name, action, mode,\n    target_vlan, actuator_status, verified, reason, source_ref, source_record, claim_mapping_id\n)\nSELECT incident_id, statement_timestamp(), switch_name, port_name,\n       'quarantine', 'APPLY', 999, 'APPLY_CLAIMED', false,\n       'PSEC policy rechecked before dispatch',\n       'n8n:live-syslog:psec-apply', incident_id::text,\n        mapping_id\nFROM matches\nWHERE match_count = 1\n  AND mapped_port_id = port_id\n  AND mapping_id = $3::bigint\nON CONFLICT (source_ref, source_record) DO NOTHING\nRETURNING action_id AS claim_action_id, incident_id,\n          switch_name, port_name, target_vlan, actuator_status;",
+        "options": {
+          "queryReplacement": "={{ [   $json.action_id,   $json.incident_id,   $('PSEC - Find dry-run candidate').item.json.mapping_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2112,
+        352
+      ],
+      "id": "087df38f-13ef-447c-b746-494ba7cc09a3",
+      "name": "PSEC - Claim quarantine apply"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://172.18.0.1:8088/apply",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { claim_action_id: String($json.claim_action_id) } }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2624,
+        352
+      ],
+      "id": "b123edf4-45f4-4ee8-8c50-325e07e25ca3",
+      "name": "PSEC - Dispatch quarantine apply",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "c5d0472d-8b5b-4aa5-b964-6971b1bcc04f",
+              "leftValue": "={{ /^[1-9][0-9]*$/.test(String($json.claim_action_id ?? '')) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2368,
+        352
+      ],
+      "id": "8091404a-5e34-447a-9ac1-bac441541298",
+      "name": "PSEC - Has claim action ID?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH base AS MATERIALIZED (\n    SELECT i.incident_id, e.event_id, e.source_device_id, e.source_ip,\n           e.source_mac, e.raw_message, i.decision, i.decision_reason,\n           CASE WHEN e.event_source = 'WAZUH_MANAGER' THEN e.raw_message::jsonb ->> 'id' END AS wazuh_alert_id\n    FROM public.incidents AS i\n    JOIN public.events AS e ON e.event_id = i.event_id\n    WHERE e.event_id = $1::bigint AND i.incident_id = $2::bigint\n      AND e.event_source = 'W6_RSYSLOG_FILE' AND e.event_type = 'VTY_LOGIN_FAILED'\n      AND e.is_simulated IS FALSE\n      AND i.mode = 'OBSERVE' AND i.status = 'NEW' AND i.decision = 'PENDING'\n      AND i.decision_reason = 'VTY_LOGIN_FAILED_3_IN_60S' AND i.mapping_id IS NULL\n      \n      AND (SELECT count(DISTINCT v.event_key) FROM public.events AS v\n           WHERE v.event_source = e.event_source AND v.event_type = e.event_type\n             AND v.is_simulated IS FALSE AND v.source_device_id = e.source_device_id\n             AND v.source_ip = e.source_ip\n             AND v.reported_at BETWEEN e.reported_at - interval '60 seconds' AND e.reported_at) >= 3\n\n      AND NOT EXISTS (SELECT 1 FROM public.actuator_actions AS a\n                      WHERE a.incident_id = i.incident_id AND a.mode = 'APPLY')\n    FOR UPDATE OF i\n), context AS (\n    SELECT b.*, match.mapping_count, m.mapping_id, m.port_id, m.valid_until,\n           m.endpoint_mac, p.device_id, p.port_name, p.port_type, p.policy_status,\n           d.hostname AS switch_name, d.device_role,\n           protected.port_id AS protected_id, eligible.port_id AS eligible_id\n           \n    FROM base AS b\n    LEFT JOIN LATERAL (\n        SELECT count(*) AS mapping_count, min(m.mapping_id) AS only_mapping_id\n        FROM public.endpoint_mappings AS m WHERE m.endpoint_ip = b.source_ip AND m.is_active IS TRUE\n    ) AS match ON true\n    LEFT JOIN public.endpoint_mappings AS m\n      ON match.mapping_count = 1 AND m.mapping_id = match.only_mapping_id\n    LEFT JOIN public.switch_ports AS p ON p.port_id = m.port_id\n    LEFT JOIN public.network_devices AS d ON d.device_id = p.device_id\n    LEFT JOIN public.protected_ports AS protected ON protected.port_id = p.port_id\n    LEFT JOIN public.quarantine_eligible_ports AS eligible ON eligible.port_id = p.port_id\n    \n), checked AS (\n    SELECT context.*,\n        CASE WHEN source_ip IS NULL THEN 'REVIEW_SOURCE_IP'\n            WHEN mapping_count = 0 THEN 'DENY_NO_MAPPING'\n            WHEN mapping_count <> 1 THEN 'REVIEW_AMBIGUOUS_MAPPING'\n            WHEN valid_until <= statement_timestamp() THEN 'DENY_EXPIRED_MAPPING'\n            WHEN protected_id IS NOT NULL THEN 'DENY_PROTECTED'\n            WHEN eligible_id IS NULL OR port_type IS DISTINCT FROM 'ACCESS'\n              OR policy_status IS DISTINCT FROM 'ELIGIBLE' THEN 'DENY_NOT_ELIGIBLE'\n            WHEN device_id IS DISTINCT FROM source_device_id THEN 'DENY_PORT_MISMATCH'\n            WHEN device_role IS DISTINCT FROM 'SWITCH' THEN 'REVIEW_TARGET_DEVICE'\n            \n            ELSE 'DRY_RUN_CANDIDATE'\n        END AS evaluated_reason\n    FROM context\n), recorded AS (\n    UPDATE public.incidents AS i\n    SET decision = 'DENY', decision_reason = c.evaluated_reason,\n        mapping_id = c.mapping_id, decided_at = statement_timestamp()\n    FROM checked AS c\n    WHERE i.incident_id = c.incident_id AND i.event_id = c.event_id\n      AND c.evaluated_reason LIKE 'DENY\\_%' ESCAPE '\\'\n    RETURNING i.incident_id, i.decision, i.decision_reason, i.mapping_id\n)\nSELECT 'VTY'::text AS scenario, c.event_id, c.incident_id, c.source_ip, c.source_ip AS login_source_ip,\n       c.source_mac, c.mapping_id, c.port_id, c.endpoint_mac, c.valid_until,\n       c.device_id, c.switch_name, c.port_name,\n       c.port_name AS observed_port,\n       c.wazuh_alert_id, c.mapping_count,\n       coalesce(r.decision, c.decision) AS decision,\n       coalesce(r.decision_reason, c.evaluated_reason) AS decision_reason,\n       CASE WHEN r.incident_id IS NOT NULL THEN 'DENY'\n            WHEN c.evaluated_reason = 'DRY_RUN_CANDIDATE' THEN 'DRY_RUN_CANDIDATE'\n            ELSE 'REVIEW' END AS policy_route\nFROM checked AS c LEFT JOIN recorded AS r ON r.incident_id = c.incident_id;\n",
+        "options": {
+          "queryReplacement": "={{ [ $json.event_id, $json.incident_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1584,
+        800
+      ],
+      "id": "0b32b026-ea1e-40f8-8fba-1cda1fc17233",
+      "name": "VTY - Find dry-run candidate",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://172.18.0.1:8088/execute",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  incident_id: String($json.incident_id),\n  switch: $json.switch_name,\n  port: $json.port_name,\n  action: \"quarantine\",\n  mode: \"dry-run\"\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2112,
+        800
+      ],
+      "id": "380c5173-92fa-4608-b205-4d3f34ef34b3",
+      "name": "VTY - Request actuator dry-run"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "51b23386-6698-4891-b1ff-b999f52f5e1b",
+              "leftValue": "={{    $json.status === 'DRY_RUN_READY' &&   $json.mode === 'DRY_RUN' &&   $json.action === 'quarantine' &&   $json.verified === false &&   String($json.incident_id) === String($('VTY - Find dry-run candidate').item.json.incident_id) &&   $json.switch === $('VTY - Find dry-run candidate').item.json.switch_name &&   $json.normalized_port === $('VTY - Find dry-run candidate').item.json.port_name }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2368,
+        800
+      ],
+      "id": "1d8438cc-5822-4760-959a-09c51c58d621",
+      "name": "VTY - Dry-run ready?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n    SELECT $1::text AS event_key,\n           $2::text AS raw_message,\n           $3::boolean AS is_simulated\n),\nclassified AS (\n    SELECT input.*,\n           CASE\n               WHEN raw_message ~\n                   '^[^ ]+ (192[.]168[.]10[.]253|192[.]168[.]20[.]253) [0-9]+: .*%PORT_SECURITY-2-PSECURE_VIOLATION: Security violation occurred, caused by MAC address (?:[0-9A-Fa-f]{4}[.]){2}[0-9A-Fa-f]{4} on port (?:Ethernet|Et)0/[0-3][.][[:space:]]*$'\n               THEN 'PSECURE_VIOLATION'\n               WHEN raw_message ~\n                   '^[^ ]+ (192[.]168[.]10[.]253|192[.]168[.]20[.]253) [0-9]+: .*(%LINK-3-UPDOWN: Interface (Ethernet|Et)0/[0-3], changed state to (up|down)|%LINK-5-CHANGED: Interface (Ethernet|Et)0/[0-3], changed state to administratively down)([[:space:]]|$)'\n               THEN 'INTERFACE_STATE_CHANGE'\n           END AS event_type\n    FROM input\n    WHERE (is_simulated IS TRUE\n           AND event_key ~ '^W6-LIVE-TEST-[A-Za-z0-9_-]{1,48}$')\n       OR (is_simulated IS FALSE\n           AND event_key ~ '^W6-LIVE-FILE-[0-9a-f]{64}$')\n),\nnew_event AS (\n    INSERT INTO public.events (\n        event_source, event_key, event_type, raw_message, is_simulated,\n        source_device_id, source_mac, reported_at\n    )\n    SELECT\n        CASE WHEN c.is_simulated THEN 'W6_LIVE_WEBHOOK_REPLAY'\n             ELSE 'W6_RSYSLOG_FILE' END,\n        c.event_key,\n        c.event_type,\n        c.raw_message,\n        c.is_simulated,\n        CASE WHEN c.event_type = 'PSECURE_VIOLATION' THEN (\n            SELECT min(d.device_id)\n            FROM public.network_devices AS d\n            WHERE d.device_role = 'SWITCH'\n              AND host(d.management_ip) = split_part(c.raw_message, ' ', 2)\n            HAVING count(*) = 1\n        ) END,\n        CASE WHEN c.event_type = 'PSECURE_VIOLATION' THEN\n            (substring(c.raw_message FROM\n                'caused by MAC address ((?:[[:xdigit:]]{4}[.]){2}[[:xdigit:]]{4}) on port '\n            )::macaddr)::text\n        END,\n        CASE WHEN c.event_type = 'PSECURE_VIOLATION'\n                  AND pg_input_is_valid(split_part(c.raw_message, ' ', 1), 'timestamptz')\n             THEN split_part(c.raw_message, ' ', 1)::timestamptz\n        END\n    FROM classified AS c\n    WHERE c.event_type IS NOT NULL\n    ON CONFLICT (event_source, event_key) DO NOTHING\n    RETURNING event_id, event_source, event_type, is_simulated\n),\nnew_incident AS (\n    INSERT INTO incidents\n        (event_id, mode, decision, status, decision_reason, decided_at)\n    SELECT event_id, 'OBSERVE', 'ALERT_ONLY', 'NEW',\n           CASE\n               WHEN event_type = 'PSECURE_VIOLATION' AND is_simulated\n                   THEN 'Replayed port-security violation; alert only'\n               WHEN event_type = 'PSECURE_VIOLATION'\n                   THEN 'Forwarded port-security violation; alert only'\n               WHEN is_simulated\n                   THEN 'Replayed interface state-change log; alert only'\n               ELSE 'Forwarded interface state-change log; alert only'\n           END,\n           now()\n    FROM new_event\n    RETURNING incident_id, event_id\n),\nvty_parsed AS (\n    SELECT c.event_key, c.raw_message, c.is_simulated,\n           split_part(c.raw_message, ' ', 1) AS syslog_stamp,\n           regexp_match(\n               c.raw_message,\n               $rx$^[^ ]+ (192[.]168[.]10[.]253|192[.]168[.]20[.]253) [0-9]+: .*%SEC_LOGIN-4-LOGIN_FAILED: Login failed \\[user: [^]]*\\] \\[Source: ([0-9]{1,3}(?:[.][0-9]{1,3}){3})\\] \\[localport: 22\\] \\[Reason: [^]]+\\](?: at [^[:cntrl:]]+)?[[:space:]]*$rx$\n           ) AS fields\n    FROM classified AS c\n    WHERE c.event_type IS NULL\n),\nvty_valid AS (\n    SELECT p.*,\n           CASE WHEN pg_input_is_valid(p.fields[2], 'inet')\n                THEN p.fields[2]::inet END AS login_ip,\n           CASE WHEN p.syslog_stamp ~\n                         '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'\n                     AND pg_input_is_valid(p.syslog_stamp, 'timestamptz')\n                THEN p.syslog_stamp::timestamptz END AS syslog_at\n    FROM vty_parsed AS p\n    WHERE p.fields IS NOT NULL\n),\nnew_vty AS (\n    INSERT INTO public.events\n        (event_source, event_key, event_type, raw_message, is_simulated,\n         source_device_id, source_ip, reported_at)\n    SELECT CASE WHEN v.is_simulated THEN 'W6_LIVE_WEBHOOK_REPLAY'\n                ELSE 'W6_RSYSLOG_FILE' END,\n           v.event_key, 'VTY_LOGIN_FAILED', v.raw_message, v.is_simulated,\n           d.device_id, v.login_ip, v.syslog_at\n    FROM vty_valid AS v\n    JOIN public.network_devices AS d\n      ON d.management_ip = v.fields[1]::inet\n     AND d.device_role = 'SWITCH'\n    WHERE v.login_ip IS NOT NULL\n      AND v.syslog_at IS NOT NULL\n    ON CONFLICT (event_source, event_key) DO NOTHING\n    RETURNING event_id, event_source, is_simulated, event_type\n)\nSELECT i.event_id, i.incident_id, e.event_source, e.is_simulated, e.event_type\nFROM new_incident AS i\nJOIN new_event AS e ON e.event_id = i.event_id\nUNION ALL\nSELECT v.event_id, NULL, v.event_source, v.is_simulated, v.event_type\nFROM new_vty AS v;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.event_key, $json.body.raw_message, $json.body.is_simulated] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        272,
+        800
+      ],
+      "id": "13a20862-2a01-4071-98d5-bfd0d33845b5",
+      "name": "Record event",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH candidate AS (\n    SELECT i.incident_id, m.mapping_id, d.hostname, p.port_name\n    FROM public.incidents AS i\n    JOIN public.events AS e ON e.event_id = i.event_id\n    JOIN public.endpoint_mappings AS m ON m.endpoint_ip = e.source_ip\n    JOIN public.switch_ports AS p ON p.port_id = m.port_id\n    JOIN public.network_devices AS d ON d.device_id = p.device_id\n    WHERE i.incident_id = $1::bigint\n      AND i.event_id = $2::bigint\n      AND i.mode = 'OBSERVE'\n      AND i.status = 'NEW'\n      AND i.decision = 'PENDING'\n      AND i.decision_reason = 'VTY_LOGIN_FAILED_3_IN_60S'\n      AND e.event_type = 'VTY_LOGIN_FAILED'\n      AND e.event_source = 'W6_RSYSLOG_FILE'\n      AND e.is_simulated IS FALSE\n      AND m.mapping_id = $3::bigint\n      AND m.is_active\n      AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())\n      AND p.device_id = e.source_device_id\n      AND d.hostname = $4::text\n      AND p.port_name = $5::text\n      AND p.port_type = 'ACCESS'\n      AND p.policy_status = 'ELIGIBLE'\n      AND EXISTS (\n          SELECT 1 FROM public.quarantine_eligible_ports AS q\n          WHERE q.port_id = p.port_id\n      )\n      AND NOT EXISTS (\n          SELECT 1 FROM public.protected_ports AS x\n          WHERE x.port_id = p.port_id\n      )\n    FOR UPDATE OF i\n),\nrecorded AS (\n    INSERT INTO public.actuator_actions (\n        incident_id, action_at, switch_name, port_name, action, mode,\n        target_vlan, actuator_status, verified, reason,\n        source_ref, source_record, claim_mapping_id\n    )\n    SELECT incident_id, statement_timestamp(), hostname, port_name,\n           'quarantine', 'DRY_RUN', 999, 'DRY_RUN_READY', false,\n           'VTY actuator dry-run ready',\n           'n8n:live-syslog:vty-dry-run', incident_id::text, mapping_id\n    FROM candidate\n    ON CONFLICT (source_ref, source_record) DO NOTHING\n    RETURNING action_id, incident_id, claim_mapping_id\n)\nUPDATE public.incidents AS i\nSET mode = 'DRY_RUN',\n    decision = 'WOULD_QUARANTINE',\n    decision_reason = 'VTY_DRY_RUN_READY',\n    mapping_id = r.claim_mapping_id,\n    decided_at = statement_timestamp()\nFROM recorded AS r\nWHERE i.incident_id = r.incident_id\nRETURNING i.incident_id, i.event_id, i.mapping_id,\n          r.action_id AS dry_run_action_id, i.mode, i.decision;",
+        "options": {
+          "queryReplacement": "={{ [   $json.incident_id,   $('VTY - Find dry-run candidate').item.json.event_id,   $('VTY - Find dry-run candidate').item.json.mapping_id,   $json.switch,   $json.normalized_port ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2624,
+        800
+      ],
+      "id": "e99303be-97f4-49e5-85d4-9f2d51a281f4",
+      "name": "VTY - Record actuator dry-run"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "c3a2c085-14de-4cd4-845e-be6ebf86d428",
+              "leftValue": "={{   /^[1-9]\\d*$/.test(String($json.dry_run_action_id ?? '')) &&   /^[1-9]\\d*$/.test(String($json.incident_id ?? '')) &&   /^[1-9]\\d*$/.test(String($json.event_id ?? '')) &&   /^[1-9]\\d*$/.test(String($json.mapping_id ?? '')) &&   $json.mode === 'DRY_RUN' &&   $json.decision === 'WOULD_QUARANTINE' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2880,
+        800
+      ],
+      "id": "4ae68821-1c21-460a-8b14-d00ab37b379e",
+      "name": "VTY - Has recorded dry-run?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.actuator_actions (\n    incident_id, action_at, switch_name, port_name, action, mode,\n    target_vlan, actuator_status, verified, reason,\n    source_ref, source_record, claim_mapping_id\n)\nSELECT\n    i.incident_id, statement_timestamp(), d.hostname, p.port_name,\n    'quarantine', 'APPLY', 999, 'APPLY_CLAIMED', false,\n    'VTY policy rechecked before dispatch',\n    'n8n:live-syslog:vty-apply', i.incident_id::text, m.mapping_id\nFROM public.actuator_actions AS dry\nJOIN public.incidents AS i ON i.incident_id = dry.incident_id\nJOIN public.events AS e ON e.event_id = i.event_id\nJOIN public.endpoint_mappings AS m ON m.mapping_id = i.mapping_id\nJOIN public.switch_ports AS p ON p.port_id = m.port_id\nJOIN public.network_devices AS d ON d.device_id = p.device_id\nWHERE dry.action_id = $1::bigint\n  AND i.incident_id = $2::bigint\n  AND e.event_id = $3::bigint\n  AND m.mapping_id = $4::bigint\n\n  AND dry.source_ref = 'n8n:live-syslog:vty-dry-run'\n  AND dry.source_record = i.incident_id::text\n  AND dry.action = 'quarantine'\n  AND dry.mode = 'DRY_RUN'\n  AND dry.actuator_status = 'DRY_RUN_READY'\n  AND dry.verified IS FALSE\n  AND dry.target_vlan = 999\n  AND dry.claim_mapping_id = m.mapping_id\n  AND dry.switch_name = d.hostname\n  AND dry.port_name = p.port_name\n\n  AND i.mode = 'DRY_RUN'\n  AND i.status = 'NEW'\n  AND i.decision = 'WOULD_QUARANTINE'\n  AND i.decision_reason = 'VTY_DRY_RUN_READY'\n  AND e.event_source = 'W6_RSYSLOG_FILE'\n  AND e.event_type = 'VTY_LOGIN_FAILED'\n  AND e.is_simulated IS FALSE\n  AND (\n      SELECT count(DISTINCT v.event_key)\n      FROM public.events AS v\n      WHERE v.source_device_id = e.source_device_id\n        AND v.source_ip = e.source_ip\n        AND v.event_source = e.event_source\n        AND v.event_type = e.event_type\n        AND v.is_simulated IS FALSE\n        AND v.reported_at BETWEEN e.reported_at - interval '60 seconds'\n                              AND e.reported_at\n  ) >= 3\n\n  AND m.endpoint_ip = e.source_ip\n  AND m.is_active IS TRUE\n  AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())\n  AND d.device_id = e.source_device_id\n  AND p.port_type = 'ACCESS'\n  AND p.policy_status = 'ELIGIBLE'\n  AND EXISTS (\n      SELECT 1 FROM public.quarantine_eligible_ports AS q\n      WHERE q.port_id = p.port_id\n  )\n  AND NOT EXISTS (\n      SELECT 1 FROM public.protected_ports AS x\n      WHERE x.port_id = p.port_id\n  )\n  AND NOT EXISTS (\n      SELECT 1 FROM public.actuator_actions AS prior\n      WHERE prior.incident_id = i.incident_id\n        AND prior.action = 'quarantine'\n        AND prior.mode = 'APPLY'\n  )\nON CONFLICT (source_ref, source_record) DO NOTHING\nRETURNING action_id AS claim_action_id, incident_id, claim_mapping_id,\n          switch_name, port_name, target_vlan, actuator_status;",
+        "options": {
+          "queryReplacement": "={{ [   $json.dry_run_action_id,   $json.incident_id,   $json.event_id,   $json.mapping_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        3152,
+        800
+      ],
+      "id": "04399c2e-92e3-42aa-8ee6-041f26a153e4",
+      "name": "VTY - Claim quarantine apply"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "fd8ae4af-90eb-474a-a636-cddb3edf998f",
+              "leftValue": "={{ $json.actuator_status === 'APPLY_CLAIMED' &&    /^[1-9]\\d*$/.test(String($json.claim_action_id ?? '')) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3408,
+        800
+      ],
+      "id": "fe0f14e3-3927-4f53-a030-6570b4475cc6",
+      "name": "VTY - Has claim action ID?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://172.18.0.1:8088/apply",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { claim_action_id: String($json.claim_action_id) } }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3664,
+        800
+      ],
+      "id": "4369c279-7508-4f58-aaf6-623f68bdcc84",
+      "name": "VTY - Dispatch quarantine apply",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "5c1e676f-67b5-4705-8dd1-ee4bca2a1ef8",
+                    "leftValue": "={{ $json.event_type ?? '' }}",
+                    "rightValue": "PSECURE_VIOLATION",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PSECURE_VIOLATION"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "1c120acb-5c69-46fa-8836-5b590e44648d",
+                    "leftValue": "={{ $json.event_type ?? '' }}",
+                    "rightValue": "VTY_LOGIN_FAILED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "VTY_LOGIN_FAILED"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f969947f-d06d-4b3e-ae08-226168c741bd",
+                    "leftValue": "={{ $json.event_type ?? '' }}",
+                    "rightValue": "INTERFACE_STATE_CHANGE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "INTERFACE_STATE_CHANGE"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "name": "Route Syslog event type",
+      "id": "e39d2a5b-c541-45cf-b12f-4c242eef865e",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        528,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_CHAT_ID",
+        "text": "={{ [\n  '[' + ($json.scenario ?? 'UNKNOWN') + '] [' + ($json.result_route === 'APPLIED_VERIFIED' ? 'APPLIED_VERIFIED' : $json.policy_route === 'DENY' ? 'DENY' : 'REVIEW') + ']',\n  'Incident #' + ($json.incident_id ?? 'unknown') + ' · Event #' + ($json.event_id ?? 'unknown'),\n  'Target: ' + ($json.switch ?? $json.switch_name ?? 'unknown') + ' / ' + ($json.port ?? ($json.scenario === 'PSEC' ? ($json.observed_port ?? $json.port_name) : $json.port_name) ?? 'unknown'),\n  'Result: ' + ($json.result_route === 'APPLIED_VERIFIED' ? 'VLAN 999 verified in actuator DB record' : $json.policy_route === 'DENY' ? 'Isolation denied by policy' : 'Administrator review required; outcome not confirmed'),\n  'Reason: ' + ($json.decision_reason ?? $json.reason ?? $json.status ?? 'No usable result'),\n  'Execution #' + $execution.id\n].join('\\n') }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        4400,
+        1600
+      ],
+      "id": "6f186074-f246-451e-8cf0-48d8308e4ca1",
+      "name": "SOAR - Notify policy or apply result",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "0e0bfcdb-ee3e-4c8d-ba14-374d44dbfb1f",
+                    "leftValue": "={{ $json.policy_route ?? '' }}",
+                    "rightValue": "DRY_RUN_CANDIDATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DRY_RUN_CANDIDATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "9371b721-73b2-4e8a-a8e6-c035629f4af8",
+                    "leftValue": "={{ $json.policy_route ?? '' }}",
+                    "rightValue": "DENY",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DENY"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "name": "PSEC - Route policy decision",
+      "id": "54fa7cf4-f983-4b6a-aa40-17a7bf5985aa",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1072,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'PSEC'::text AS scenario, c.claim_action_id, c.incident_id, i.event_id,\n       c.switch_name AS switch, c.port_name AS port, 999 AS target_vlan,\n       a.actuator_status AS status, a.actuator_status,\n       CASE WHEN a.action_id IS NOT NULL\n              AND a.incident_id = c.incident_id\n              AND a.switch_name = c.switch_name AND a.port_name = c.port_name\n              AND a.claim_mapping_id IS NOT DISTINCT FROM c.mapping_id\n              AND a.source_ref = 'n8n:live-syslog:psec-apply'\n              AND a.source_record = c.incident_id::text\n              AND a.action = 'quarantine' AND a.mode = 'APPLY'\n              AND a.target_vlan = 999\n              AND a.actuator_status = 'APPLIED_VERIFIED' AND a.verified IS TRUE\n            THEN 'APPLIED_VERIFIED' ELSE 'REVIEW' END AS result_route,\n       coalesce(a.verified, false) AS verified,\n       coalesce(a.reason, 'No matching actuator action in DB') AS reason\nFROM (SELECT $1::bigint AS claim_action_id, $2::bigint AS incident_id,\n             $3::text AS switch_name, $4::text AS port_name, $5::bigint AS mapping_id) AS c\nLEFT JOIN public.actuator_actions AS a ON a.action_id = c.claim_action_id\nLEFT JOIN public.incidents AS i ON i.incident_id = c.incident_id;\n",
+        "options": {
+          "queryReplacement": "={{ [ $('PSEC - Claim quarantine apply').first().json.claim_action_id, $('PSEC - Claim quarantine apply').first().json.incident_id, $('PSEC - Claim quarantine apply').first().json.switch_name, $('PSEC - Claim quarantine apply').first().json.port_name, $('PSEC - Find dry-run candidate').first().json.mapping_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2880,
+        352
+      ],
+      "id": "c99be5ce-0271-454b-9eb5-1b7416f51c1e",
+      "name": "PSEC - Read apply result from DB",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "7b6732c3-65b1-4535-b708-fc8454e36400",
+                    "leftValue": "={{ $json.policy_route ?? '' }}",
+                    "rightValue": "DRY_RUN_CANDIDATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DRY_RUN_CANDIDATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "a50a9d99-ec42-4ea9-a3ac-6396fa5e2a3c",
+                    "leftValue": "={{ $json.policy_route ?? '' }}",
+                    "rightValue": "DENY",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DENY"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "name": "VTY - Route policy decision",
+      "id": "055099e7-f8f3-4be5-a77d-2ae5fd2b9a80",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1840,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'VTY'::text AS scenario, c.claim_action_id, c.incident_id, i.event_id,\n       c.switch_name AS switch, c.port_name AS port, 999 AS target_vlan,\n       a.actuator_status AS status, a.actuator_status,\n       CASE WHEN a.action_id IS NOT NULL\n              AND a.incident_id = c.incident_id\n              AND a.switch_name = c.switch_name AND a.port_name = c.port_name\n              AND a.claim_mapping_id IS NOT DISTINCT FROM c.mapping_id\n              AND a.source_ref = 'n8n:live-syslog:vty-apply'\n              AND a.source_record = c.incident_id::text\n              AND a.action = 'quarantine' AND a.mode = 'APPLY'\n              AND a.target_vlan = 999\n              AND a.actuator_status = 'APPLIED_VERIFIED' AND a.verified IS TRUE\n            THEN 'APPLIED_VERIFIED' ELSE 'REVIEW' END AS result_route,\n       coalesce(a.verified, false) AS verified,\n       coalesce(a.reason, 'No matching actuator action in DB') AS reason\nFROM (SELECT $1::bigint AS claim_action_id, $2::bigint AS incident_id,\n             $3::text AS switch_name, $4::text AS port_name, $5::bigint AS mapping_id) AS c\nLEFT JOIN public.actuator_actions AS a ON a.action_id = c.claim_action_id\nLEFT JOIN public.incidents AS i ON i.incident_id = c.incident_id;\n",
+        "options": {
+          "queryReplacement": "={{ [ $('VTY - Claim quarantine apply').first().json.claim_action_id, $('VTY - Claim quarantine apply').first().json.incident_id, $('VTY - Claim quarantine apply').first().json.switch_name, $('VTY - Claim quarantine apply').first().json.port_name, $('VTY - Find dry-run candidate').first().json.mapping_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        3920,
+        800
+      ],
+      "id": "f4ce5cee-0b40-49b7-bee7-2fdd31d266ae",
+      "name": "VTY - Read apply result from DB",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "content": "## Receive switch events",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 1",
+      "id": "5398c195-4047-4501-ae1e-4023246ee6ae",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        0,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Check flapping and VTY failures",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 2",
+      "id": "f5d76211-c9cb-42ac-8c33-e8f361ae9e57",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1056,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Validate the port mapping",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 3",
+      "id": "ff52b4f4-b597-4eda-a088-92528ed39384",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2112,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Verify the VLAN change",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 4",
+      "id": "5d505e63-c8de-4b35-b48b-3c8e287239ae",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3152,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Notify the operator",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 5",
+      "id": "29c7e2b9-bdec-4aa3-9d3f-3b73b68863ad",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        4208,
+        0
+      ],
+      "typeVersion": 1
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Record event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify interface flapping - read only": {
+      "main": [
+        [
+          {
+            "node": "flapping = true?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark flapping alert": {
+      "main": [
+        [
+          {
+            "node": "Check Incident Flapping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Incident Flapping": {
+      "main": [
+        [
+          {
+            "node": "Send flapping alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count VTY in 60s": {
+      "main": [
+        [
+          {
+            "node": "VTY >= 3 failures (60s)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "flapping = true?": {
+      "main": [
+        [
+          {
+            "node": "Mark flapping alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY >= 3 failures (60s)?": {
+      "main": [
+        [
+          {
+            "node": "Mark incident VTY - OBSERVE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark incident VTY - OBSERVE": {
+      "main": [
+        [
+          {
+            "node": "VTY - Find dry-run candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Find dry-run candidate": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Route policy decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Request actuator dry-run": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Record actuator dry-run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Record actuator dry-run": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Ready for apply check?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Ready for apply check?": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Claim quarantine apply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Claim quarantine apply": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Has claim action ID?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Dispatch quarantine apply": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Read apply result from DB",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "PSEC - Read apply result from DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Has claim action ID?": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Dispatch quarantine apply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Find dry-run candidate": {
+      "main": [
+        [
+          {
+            "node": "VTY - Route policy decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Request actuator dry-run": {
+      "main": [
+        [
+          {
+            "node": "VTY - Dry-run ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record event": {
+      "main": [
+        [
+          {
+            "node": "Route Syslog event type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Dry-run ready?": {
+      "main": [
+        [
+          {
+            "node": "VTY - Record actuator dry-run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Record actuator dry-run": {
+      "main": [
+        [
+          {
+            "node": "VTY - Has recorded dry-run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Has recorded dry-run?": {
+      "main": [
+        [
+          {
+            "node": "VTY - Claim quarantine apply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Claim quarantine apply": {
+      "main": [
+        [
+          {
+            "node": "VTY - Has claim action ID?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Has claim action ID?": {
+      "main": [
+        [
+          {
+            "node": "VTY - Dispatch quarantine apply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Dispatch quarantine apply": {
+      "main": [
+        [
+          {
+            "node": "VTY - Read apply result from DB",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "VTY - Read apply result from DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Syslog event type": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Find dry-run candidate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Count VTY in 60s",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify interface flapping - read only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Route policy decision": {
+      "main": [
+        [
+          {
+            "node": "PSEC - Request actuator dry-run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "SOAR - Notify policy or apply result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "SOAR - Notify policy or apply result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PSEC - Read apply result from DB": {
+      "main": [
+        [
+          {
+            "node": "SOAR - Notify policy or apply result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Route policy decision": {
+      "main": [
+        [
+          {
+            "node": "VTY - Request actuator dry-run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "SOAR - Notify policy or apply result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "SOAR - Notify policy or apply result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VTY - Read apply result from DB": {
+      "main": [
+        [
+          {
+            "node": "SOAR - Notify policy or apply result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": []
+}

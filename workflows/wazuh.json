@@ -1,0 +1,1473 @@
+{
+  "name": "Wazuh SSH alert - OFFICIAL",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wazuh-ssh-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        352
+      ],
+      "id": "bf7ebc19-2475-45ed-af56-f8c66280ef25",
+      "name": "Webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n    SELECT $1::jsonb AS alert\n),\nnew_event AS (\n    INSERT INTO public.events (\n        event_source, event_key, event_type,\n        source_ip, reported_at, raw_message, is_simulated\n    )\n    SELECT\n        'WAZUH_MANAGER',\n        'WAZuh-' || (alert ->> 'id'),\n        'SSH_AUTH_FAILED',\n        NULLIF(alert #>> '{data,srcip}', '')::inet,\n        (alert ->> 'timestamp')::timestamptz,\n        alert::text,\n        false\n    FROM input\n    WHERE alert #>> '{rule,id}' = '5760'\n      AND alert #>> '{agent,id}' = '001'\n      AND alert ->> 'id' ~ '^[0-9]+[.][0-9]+$'\n      AND NULLIF(alert ->> 'timestamp', '') IS NOT NULL\n      AND NULLIF(alert ->> 'full_log', '') IS NOT NULL\n    ON CONFLICT (event_source, event_key) DO NOTHING\n    RETURNING event_id, event_key, raw_message, event_source, event_type, is_simulated\n),\nnew_incident AS (\n    INSERT INTO public.incidents (\n        event_id, mode, decision, status, decision_reason\n    )\n    SELECT\n        event_id, 'OBSERVE', 'PENDING', 'NEW', 'AWAITING_POLICY_LOOKUP'\n    FROM new_event\n    RETURNING incident_id, event_id, decision, decision_reason, mode\n), visible_events AS (\n    SELECT * FROM new_event\n    UNION ALL\n    SELECT e.event_id, e.event_key, e.raw_message, e.event_source, e.event_type, e.is_simulated\n    FROM public.events AS e CROSS JOIN input\n    WHERE e.event_source = 'WAZUH_MANAGER' AND e.event_type = 'SSH_AUTH_FAILED'\n      AND e.event_key = 'WAZuh-' || (input.alert ->> 'id') AND e.is_simulated IS FALSE\n      AND NOT EXISTS (SELECT 1 FROM new_event)\n), visible_incidents AS (\n    SELECT * FROM new_incident\n    UNION ALL\n    SELECT i.incident_id, i.event_id, i.decision, i.decision_reason, i.mode\n    FROM public.incidents AS i JOIN visible_events AS e ON e.event_id = i.event_id\n    WHERE NOT EXISTS (SELECT 1 FROM new_incident)\n)\n\nSELECT\n    input.alert ->> 'id' AS wazuh_alert_id,\n    e.event_id,\n    e.event_key,\n    i.incident_id,\n    i.decision,\n    i.decision_reason,\n    CASE\n        WHEN e.event_id IS NULL THEN 'REVIEW_NOT_STORED'\n        WHEN e.raw_message::jsonb <> input.alert THEN 'REVIEW_ID_CONFLICT'\n        WHEN i.incident_id IS NULL THEN 'REVIEW_MISSING_INCIDENT'\n        WHEN i.decision = 'PENDING'\n         AND i.mode = 'OBSERVE'\n         AND i.decision_reason = 'AWAITING_POLICY_LOOKUP'\n            THEN 'RESUME_PENDING'\n        WHEN i.decision = 'PENDING' THEN 'REVIEW_INCIDENT_STATE'\n        WHEN i.decision IN ('DENY', 'ALERT_ONLY') THEN 'RETURN_EXISTING'\n        ELSE 'REVIEW_ACTION_STATE'\n    END AS replay_route\nFROM input\nLEFT JOIN visible_events AS e\n  ON e.event_source = 'WAZUH_MANAGER'\n AND e.event_type = 'SSH_AUTH_FAILED'\n AND e.event_key = 'WAZuh-' || (input.alert ->> 'id')\n AND e.is_simulated IS FALSE\nLEFT JOIN visible_incidents AS i ON i.event_id = e.event_id;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.body.alert ?? {})] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        528,
+        352
+      ],
+      "id": "10886552-6b43-4103-bb7c-1f1aef9f6f94",
+      "name": "Wazuh - Create event & incident",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ String($json.body?.alert?.agent?.id ?? '') + '/' + String($json.body?.alert?.rule?.id ?? '') }}",
+                    "rightValue": "001/5760",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "6872e52b-4555-4f6d-b0c8-d20164eef3c7"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "SSH failure"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "a75a15ea-7076-45c3-aaf1-903c705d0342",
+                    "leftValue": "={{ String($json.body?.alert?.agent?.id ?? '') + '/' + String($json.body?.alert?.rule?.id ?? '') }}",
+                    "rightValue": "001/100002",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "SSH connection"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        272,
+        352
+      ],
+      "id": "b7a04d11-4f6d-44eb-8437-1df43fe68df5",
+      "name": "Wazuh - Route alert"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.replay_route }}",
+                    "rightValue": "RETURN_EXISTING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "3e34917a-2b03-4e54-b54e-d97161d00d3e"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETURN_EXISTING"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "4d49df0d-b00f-4f21-aba3-fdbb4ef7c7d8",
+                    "leftValue": "={{ $json.replay_route }}",
+                    "rightValue": "RESUME_PENDING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RESUME_PENDING"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "56f8904e-2ccc-4a40-a85d-5b04035181d1",
+                    "leftValue": "={{ $json.replay_route }}",
+                    "rightValue": "REVIEW_ACTION_STATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "REVIEW_ACTION_STATE"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        784,
+        352
+      ],
+      "id": "90133b0c-ec05-4342-b02a-f2d07296e25d",
+      "name": "Wazuh - Route incident"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n    SELECT $1::jsonb AS alert\n), inserted AS (\nINSERT INTO public.events (\n    event_source, event_key, event_type,\n    source_ip, reported_at, raw_message, is_simulated\n)\nSELECT\n    'WAZUH_MANAGER',\n    'WAZuh-' || (alert ->> 'id'),\n    'SSH_CONNECTION',\n    (alert #>> '{data,srcip}')::inet,\n    (alert ->> 'timestamp')::timestamptz,\n    alert::text,\n    false\nFROM input\nWHERE alert #>> '{rule,id}' = '100002'\n  AND alert #>> '{agent,id}' = '001'\n  AND alert ->> 'id' ~ '^[0-9]+[.][0-9]+$'\n  AND NULLIF(alert ->> 'timestamp', '') IS NOT NULL\n  AND NULLIF(alert ->> 'full_log', '') IS NOT NULL\n  AND NULLIF(alert #>> '{data,srcip}', '') IS NOT NULL\n  AND alert #>> '{data,srcport}' ~ '^[0-9]{1,5}$'\n  AND alert #>> '{data,dstip}' = '192.168.50.10'\n  AND alert #>> '{data,dstport}' = '22'\nON CONFLICT (event_source, event_key) DO NOTHING\nRETURNING event_id, event_key, raw_message, event_source, event_type\n), visible_connection AS (\n    SELECT * FROM inserted\n    UNION ALL\n    SELECT e.event_id, e.event_key, e.raw_message, e.event_source, e.event_type\n    FROM public.events AS e CROSS JOIN input\n    WHERE e.event_source = 'WAZUH_MANAGER' AND e.event_type = 'SSH_CONNECTION'\n      AND e.event_key = 'WAZuh-' || (input.alert ->> 'id')\n      AND NOT EXISTS (SELECT 1 FROM inserted)\n)\n\nSELECT\n    input.alert ->> 'id' AS wazuh_alert_id,\n    e.event_id,\n    e.event_key,\n    CASE\n        WHEN e.event_id IS NULL THEN 'REVIEW_NOT_STORED'\n        WHEN e.raw_message::jsonb = input.alert THEN 'STORED'\n        ELSE 'REVIEW_ID_CONFLICT'\n    END AS receipt\nFROM input\nLEFT JOIN visible_connection AS e\n  ON e.event_source = 'WAZUH_MANAGER'\n AND e.event_type = 'SSH_CONNECTION'\n AND e.event_key = 'WAZuh-' || (input.alert ->> 'id');",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Webhook').first().json.body.alert ?? {})] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        528,
+        704
+      ],
+      "id": "3ca59109-1861-4ca3-a2f1-60ab13fb38ac",
+      "name": "Wazuh - Store SSH connection",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "e440bff4-1c49-47db-9e19-f456066d9b75",
+              "leftValue": "={{ $json.receipt }}",
+              "rightValue": "STORED",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        784,
+        704
+      ],
+      "id": "da10341f-cd13-49ac-920a-a0943ca286cc",
+      "name": "Wazuh - Verify connection receipt"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { receipt: $json.receipt, alert_id: $json.wazuh_alert_id, event_id: $json.event_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1040,
+        704
+      ],
+      "id": "ce3e1fa2-55b8-4dfe-b8ce-9f54c8afd21a",
+      "name": "Wazuh - ACK stored connection"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { receipt: $json.receipt, alert_id: $json.wazuh_alert_id } }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1312,
+        704
+      ],
+      "id": "5af3b003-35c4-4969-ab79-2d6f31425e0f",
+      "name": "Wazuh - Report receipt error"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  receipt: 'DECIDED',\n  alert_id: $json.wazuh_alert_id,\n  event_id: $json.event_id,\n  incident_id: $json.incident_id,\n  decision: $json.decision,\n  decision_reason: $json.decision_reason\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2608,
+        1408
+      ],
+      "id": "def119d3-47d0-4ea6-89fd-65fe2c318c49",
+      "name": "Wazuh - ACK existing decision"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { receipt: $json.claim_route ?? $json.action_route ?? $json.replay_route, alert_id: $json.wazuh_alert_id, event_id: $json.event_id, incident_id: $json.incident_id } }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3120,
+        1408
+      ],
+      "id": "e1985361-8a06-447c-900d-73fdb704cd9d",
+      "name": "Wazuh - Report incident review"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { receipt: 'UNSUPPORTED_ALERT', alert_id: $json.body?.alert?.id ?? null } }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1568,
+        704
+      ],
+      "id": "1b029d23-b0d3-4ab0-8dc2-e61d62ba21b9",
+      "name": "Wazuh - Reject unsupported alert"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH original_rows AS (\nWITH anchor AS (\n    SELECT e.event_id, e.event_key, e.source_ip, e.reported_at, i.incident_id\n    FROM public.events e\n    JOIN public.incidents i ON i.event_id = e.event_id\n    WHERE e.event_id = $1::bigint\n      AND i.incident_id = $2::bigint\n      AND i.decision = 'PENDING'\n      AND e.event_source = 'WAZUH_MANAGER'\n      AND e.event_type = 'SSH_AUTH_FAILED'\n      AND e.is_simulated IS FALSE\n),\nfailures AS (\n    SELECT f.event_id, f.event_key, f.reported_at, f.source_ip,\n           f.raw_message::jsonb AS alert\n    FROM anchor a\n    JOIN public.events f\n      ON f.source_ip = a.source_ip\n     AND f.reported_at BETWEEN a.reported_at - interval '60 seconds'\n                           AND a.reported_at\n    WHERE f.event_source = 'WAZUH_MANAGER'\n      AND f.event_type = 'SSH_AUTH_FAILED'\n      AND f.is_simulated IS FALSE\n),\nmatched AS (\n    SELECT f.event_id, f.event_key, f.source_ip,\n           session_match.match_count,\n           session_match.destination_ip,\n           session_match.connection_id\n    FROM failures f\n    CROSS JOIN LATERAL (\n        SELECT count(*) AS match_count,\n               min(c.raw_message::jsonb #>> '{data,dstip}') AS destination_ip,\n               min(c.event_id) AS connection_id\n        FROM public.events c\n        WHERE c.event_source = 'WAZUH_MANAGER'\n          AND c.event_type = 'SSH_CONNECTION'\n          AND c.is_simulated IS FALSE\n          AND c.source_ip = f.source_ip\n          AND c.reported_at BETWEEN f.reported_at - interval '5 minutes'\n                                AND f.reported_at\n          AND c.raw_message::jsonb #>> '{rule,id}' = '100002'\n          AND c.raw_message::jsonb #>> '{agent,id}' = '001'\n          AND c.raw_message::jsonb #>> '{agent,name}' = 'DMZ-Server'\n          AND c.raw_message::jsonb #>> '{data,dstport}' = '22'\n          AND c.raw_message::jsonb #>> '{data,srcport}'\n              = f.alert #>> '{data,srcport}'\n          AND substring(c.raw_message::jsonb ->> 'full_log'\n                        FROM 'sshd-session\\[([0-9]+)\\]:')\n              = substring(f.alert ->> 'full_log'\n                          FROM 'sshd-session\\[([0-9]+)\\]:')\n    ) session_match\n    WHERE f.alert #>> '{rule,id}' = '5760'\n      AND f.alert #>> '{agent,id}' = '001'\n          AND f.alert #>> '{agent,name}' = 'DMZ-Server'\n),\nscored AS (\n    SELECT a.event_id, a.event_key, a.incident_id, a.source_ip,\n           m.destination_ip, m.connection_id, m.match_count,\n           ARRAY(\n               SELECT DISTINCT x.event_id\n               FROM matched x\n               WHERE x.match_count = 1\n                 AND x.destination_ip = m.destination_ip\n               ORDER BY x.event_id\n           ) AS matched_event_ids\n    FROM anchor a\n    LEFT JOIN matched m ON m.event_id = a.event_id\n)\nSELECT s.*,\n       cardinality(matched_event_ids) AS failures_60s,\n       CASE\n           WHEN match_count IS DISTINCT FROM 1\n             OR destination_ip IS DISTINCT FROM '192.168.50.10'\n               THEN 'REVIEW_SESSION'\n           WHEN cardinality(matched_event_ids) < 3 THEN 'BELOW_THRESHOLD'\n           ELSE 'CHECK_MAPPING'\n       END AS threshold_route\nFROM scored s\n), points AS (\n SELECT o.*, CASE\n   WHEN failures_60s IS NULL OR failures_60s < 0 OR source_ip IS NULL\n     OR (threshold_route IN ('BELOW_THRESHOLD','CHECK_MAPPING')) IS NOT TRUE THEN NULL\n   WHEN failures_60s = 0 THEN 0\n   WHEN failures_60s >= 5 THEN 100\n   ELSE 20 * failures_60s::integer + 0\n END AS risk_score\n FROM original_rows o\n), rated AS (\n SELECT p.*, CASE WHEN risk_score IS NULL THEN 'REVIEW'\n   WHEN risk_score < 40 THEN 'LOW'\n   WHEN risk_score < 60 THEN 'MEDIUM'\n   WHEN risk_score < 80 THEN 'HIGH'\n   ELSE 'CRITICAL' END AS risk_level,\n   'auth_v1'::text AS risk_version\n FROM points p\n), saved AS (\n UPDATE public.events e SET\n   failures_60s = r.failures_60s::integer,\n   risk_score = r.risk_score,\n   risk_level = r.risk_level,\n   risk_version = r.risk_version\n FROM rated r\n WHERE e.event_id = r.event_id AND e.is_simulated IS FALSE\n   AND e.risk_version IS NULL\n RETURNING e.event_id\n)\nSELECT * FROM rated;",
+        "options": {
+          "queryReplacement": "={{ [ $json.event_id, $json.incident_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1040,
+        352
+      ],
+      "id": "a996748e-9512-4f8a-bdc6-2e8f5e3cceb0",
+      "name": "Wazuh - Match SSH session and count failures"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.threshold_route }}",
+                    "rightValue": "CHECK_MAPPING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "ac9a7c4f-cc86-4451-bdf2-c90771696d8a"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CHECK_MAPPING"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "35a776e4-d33e-42b2-86e8-a1c55c4b78d6",
+                    "leftValue": "={{ $json.threshold_route }}",
+                    "rightValue": "BELOW_THRESHOLD",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "BELOW_THRESHOLD"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1312,
+        352
+      ],
+      "id": "de6d4e4a-96dd-40b2-9c7a-04691af007ef",
+      "name": "Wazuh - Route threshold"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.incidents AS i\nSET decision = 'ALERT_ONLY',\n    decision_reason = 'WAZUH_SSH_BELOW_THRESHOLD',\n    decided_at = statement_timestamp()\nFROM public.events AS e\nWHERE i.incident_id = $1::bigint\n  AND i.event_id = $2::bigint\n  AND e.event_id = i.event_id\n  AND i.mode = 'OBSERVE'\n  AND i.decision = 'PENDING'\n  AND i.decision_reason = 'AWAITING_POLICY_LOOKUP'\n  AND e.event_source = 'WAZUH_MANAGER'\n  AND e.event_type = 'SSH_AUTH_FAILED'\n  AND e.is_simulated IS FALSE\n  AND e.raw_message::jsonb #>> '{rule,id}' = '5760'\n  AND e.raw_message::jsonb #>> '{agent,id}' = '001'\n  AND $3::integer BETWEEN 1 AND 2\nRETURNING e.raw_message::jsonb ->> 'id' AS wazuh_alert_id,\n          i.incident_id, i.event_id, i.decision, i.decision_reason;",
+        "options": {
+          "queryReplacement": "={{ [ $json.incident_id, $json.event_id, $json.failures_60s ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1312,
+        1056
+      ],
+      "id": "ca4200fe-5138-4195-a649-8227daddcb31",
+      "name": "Wazuh - Record below threshold",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.receipt === 'DECIDED'\n   && $json.alert_id\n   && $json.event_id\n   && $json.incident_id\n  ? {\n      receipt: 'DECIDED',\n      alert_id: $json.alert_id,\n      event_id: String($json.event_id),\n      incident_id: String($json.incident_id),\n      decision: $json.decision,\n      decision_reason: $json.decision_reason,\n      review_required: true,\n      execution_id: String($execution.id)\n    }\n  : {\n      receipt: 'REVIEW_REQUIRED',\n      reason: 'DECISION_NOT_RECORDED',\n      alert_id: $('Webhook').first().json.body.alert.id\n    }\n}}",
+        "options": {
+          "responseCode": "={{ $json.receipt === 'DECIDED'\n   && $json.alert_id\n   && $json.event_id\n   && $json.incident_id\n  ? 200 : 409 }}"
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2080,
+        1056
+      ],
+      "id": "bafdaf3c-172c-4f9c-9bda-d7e6061e7bb1",
+      "name": "Wazuh - Report threshold review"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH base AS MATERIALIZED (\n    SELECT i.incident_id, e.event_id, e.source_device_id, e.source_ip,\n           e.source_mac, e.raw_message, i.decision, i.decision_reason,\n           CASE WHEN e.event_source = 'WAZUH_MANAGER' THEN e.raw_message::jsonb ->> 'id' END AS wazuh_alert_id\n    FROM public.incidents AS i\n    JOIN public.events AS e ON e.event_id = i.event_id\n    WHERE e.event_id = $1::bigint AND i.incident_id = $2::bigint\n      AND e.event_source = 'WAZUH_MANAGER' AND e.event_type = 'SSH_AUTH_FAILED'\n      AND e.is_simulated IS FALSE\n      AND i.mode = 'OBSERVE' AND i.status = 'NEW' AND i.decision = 'PENDING'\n      AND i.decision_reason = 'AWAITING_POLICY_LOOKUP' AND i.mapping_id IS NULL\n      \n      AND e.raw_message::jsonb #>> '{rule,id}' = '5760'\n      AND e.raw_message::jsonb #>> '{agent,id}' = '001'\n      AND e.raw_message::jsonb #>> '{agent,name}' = 'DMZ-Server'\n      AND public.wazuh_ssh_threshold_met(e.event_id)\n\n      AND NOT EXISTS (SELECT 1 FROM public.actuator_actions AS a\n                      WHERE a.incident_id = i.incident_id AND a.mode = 'APPLY')\n    FOR UPDATE OF i\n), context AS (\n    SELECT b.*, match.mapping_count, m.mapping_id, m.port_id, m.valid_until,\n           m.endpoint_mac, p.device_id, p.port_name, p.port_type, p.policy_status,\n           d.hostname AS switch_name, d.device_role,\n           protected.port_id AS protected_id, eligible.port_id AS eligible_id\n           \n    FROM base AS b\n    LEFT JOIN LATERAL (\n        SELECT count(*) AS mapping_count, min(m.mapping_id) AS only_mapping_id\n        FROM public.endpoint_mappings AS m WHERE m.endpoint_ip = b.source_ip AND m.is_active IS TRUE\n    ) AS match ON true\n    LEFT JOIN public.endpoint_mappings AS m\n      ON match.mapping_count = 1 AND m.mapping_id = match.only_mapping_id\n    LEFT JOIN public.switch_ports AS p ON p.port_id = m.port_id\n    LEFT JOIN public.network_devices AS d ON d.device_id = p.device_id\n    LEFT JOIN public.protected_ports AS protected ON protected.port_id = p.port_id\n    LEFT JOIN public.quarantine_eligible_ports AS eligible ON eligible.port_id = p.port_id\n    \n), checked AS (\n    SELECT context.*,\n        CASE WHEN source_ip IS NULL THEN 'REVIEW_SOURCE_IP'\n            WHEN mapping_count = 0 THEN 'DENY_NO_MAPPING'\n            WHEN mapping_count <> 1 THEN 'REVIEW_AMBIGUOUS_MAPPING'\n            WHEN valid_until <= statement_timestamp() THEN 'DENY_EXPIRED_MAPPING'\n            WHEN protected_id IS NOT NULL THEN 'DENY_PROTECTED'\n            WHEN eligible_id IS NULL OR port_type IS DISTINCT FROM 'ACCESS'\n              OR policy_status IS DISTINCT FROM 'ELIGIBLE' THEN 'DENY_NOT_ELIGIBLE'\n            \n            WHEN device_role IS DISTINCT FROM 'SWITCH' THEN 'REVIEW_TARGET_DEVICE'\n            WHEN switch_name IS DISTINCT FROM 'SW-Access-2' OR port_name IS DISTINCT FROM 'Ethernet0/1' THEN 'REVIEW_TARGET_OUTSIDE_LAB_SCOPE'\n            WHEN endpoint_mac IS NULL THEN 'REVIEW_MAPPING_MAC'\n            ELSE 'DRY_RUN_CANDIDATE'\n        END AS evaluated_reason\n    FROM context\n), recorded AS (\n    UPDATE public.incidents AS i\n    SET decision = 'DENY', decision_reason = c.evaluated_reason,\n        mapping_id = c.mapping_id, decided_at = statement_timestamp()\n    FROM checked AS c\n    WHERE i.incident_id = c.incident_id AND i.event_id = c.event_id\n      AND c.evaluated_reason LIKE 'DENY\\_%' ESCAPE '\\'\n    RETURNING i.incident_id, i.decision, i.decision_reason, i.mapping_id\n)\nSELECT c.event_id, c.incident_id, c.source_ip, c.source_ip AS login_source_ip,\n       c.source_mac, c.mapping_id, c.port_id, c.endpoint_mac, c.valid_until,\n       c.device_id, c.switch_name, c.port_name,\n       c.port_name AS observed_port,\n       c.wazuh_alert_id, c.mapping_count,\n       coalesce(r.decision, c.decision) AS decision,\n       coalesce(r.decision_reason, c.evaluated_reason) AS decision_reason,\n       CASE WHEN r.incident_id IS NOT NULL THEN 'DENY'\n            WHEN c.evaluated_reason = 'DRY_RUN_CANDIDATE' THEN 'DRY_RUN_CANDIDATE'\n            ELSE 'REVIEW' END AS policy_route\nFROM checked AS c LEFT JOIN recorded AS r ON r.incident_id = c.incident_id;\n",
+        "options": {
+          "queryReplacement": "={{ [ $json.event_id, $json.incident_id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1568,
+        352
+      ],
+      "id": "7389dfb7-9ddd-4b86-86c5-ad3f713d8fad",
+      "name": "Wazuh - Look up source port",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "88547e91-5ab3-442a-bc6b-006446ca84b8",
+                    "leftValue": "={{ $json.policy_route ?? 'REVIEW' }}",
+                    "rightValue": "DRY_RUN_CANDIDATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DRY_RUN_CANDIDATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "df9c5b10-ad9d-44f2-aac5-5072b639261f",
+                    "leftValue": "={{ $json.policy_route ?? 'REVIEW' }}",
+                    "rightValue": "DENY",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DENY"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1824,
+        352
+      ],
+      "id": "aa160f81-c688-4ffa-8caa-fa7c07860a9b",
+      "name": "Wazuh - Route mapping"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "69fd4c68-a8d1-4128-bd64-d90fd1adf671",
+              "leftValue": "={{ $json.decision ?? '' }}",
+              "rightValue": "ALERT_ONLY",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1568,
+        1056
+      ],
+      "id": "9bde92da-a328-4207-bfb3-1195df463e17",
+      "name": "Wazuh - Below threshold recorded?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://172.18.0.1:8088/execute",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  incident_id: $json.incident_id,\n  switch: $json.switch_name,\n  port: $json.port_name,\n  action: 'quarantine',\n  mode: 'dry-run'\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2080,
+        352
+      ],
+      "id": "247622b0-afdf-4bf7-b56a-e6cbdb1d2366",
+      "name": "Wazuh - Request actuator dry-run"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "df19d1ba-280d-418c-adba-adf466b47f7f",
+              "leftValue": "={{ (() => {\n  const request = $('Wazuh - Look up source port').first().json;\n  const result = $json.body ?? $json;\n\n  return result.status === 'DRY_RUN_READY'\n    && result.verified === false\n    && String(result.incident_id) === String(request.incident_id)\n    && result.switch === request.switch_name\n    && result.normalized_port === request.port_name;\n})() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2352,
+        352
+      ],
+      "id": "40282a98-2f66-49df-a40e-81269c2dcfaa",
+      "name": "Wazuh - Dry-run matches request?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH candidate AS (\n    SELECT i.incident_id, m.mapping_id, d.hostname, p.port_name\n    FROM public.incidents AS i\n    JOIN public.events AS e ON e.event_id = i.event_id\n    JOIN public.endpoint_mappings AS m ON m.endpoint_ip = e.source_ip\n    JOIN public.switch_ports AS p ON p.port_id = m.port_id\n    JOIN public.network_devices AS d ON d.device_id = p.device_id\n    WHERE i.incident_id = $1::bigint\n      AND i.event_id = $2::bigint\n      AND i.mode = 'OBSERVE'\n      AND i.status = 'NEW'\n      AND i.decision = 'PENDING'\n      AND i.decision_reason = 'AWAITING_POLICY_LOOKUP'\n      AND i.mapping_id IS NULL\n      AND e.event_source = 'WAZUH_MANAGER'\n      AND e.event_type = 'SSH_AUTH_FAILED'\n      AND e.is_simulated IS FALSE\n      AND e.raw_message::jsonb #>> '{rule,id}' = '5760'\n      AND e.raw_message::jsonb #>> '{agent,id}' = '001'\n      AND e.raw_message::jsonb #>> '{agent,name}' = 'DMZ-Server'\n      AND m.mapping_id = $3::bigint\n      AND m.is_active\n      AND m.endpoint_mac IS NOT NULL\n      AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())\n      AND d.device_role = 'SWITCH'\n      AND d.hostname = $4::text\n      AND p.port_name = $5::text\n      AND d.hostname = 'SW-Access-2'\n      AND p.port_name = 'Ethernet0/1'\n      AND p.port_type = 'ACCESS'\n      AND p.policy_status = 'ELIGIBLE'\n      AND EXISTS (\n          SELECT 1 FROM public.quarantine_eligible_ports AS q\n          WHERE q.port_id = p.port_id\n      )\n      AND NOT EXISTS (\n          SELECT 1 FROM public.protected_ports AS x\n          WHERE x.port_id = p.port_id\n      )\n    FOR UPDATE OF i\n),\nrecorded AS (\n    INSERT INTO public.actuator_actions (\n        incident_id, action_at, switch_name, port_name, action, mode,\n        target_vlan, actuator_status, verified, reason,\n        source_ref, source_record, claim_mapping_id\n    )\n    SELECT incident_id, statement_timestamp(), hostname, port_name,\n           'quarantine', 'DRY_RUN', 999, 'DRY_RUN_READY', false,\n           'Wazuh SSH actuator dry-run ready',\n           'n8n:wazuh:ssh-dry-run', incident_id::text, mapping_id\n    FROM candidate\n    ON CONFLICT (source_ref, source_record) DO NOTHING\n    RETURNING action_id, incident_id, claim_mapping_id\n)\nUPDATE public.incidents AS i\nSET mode = 'DRY_RUN',\n    decision = 'WOULD_QUARANTINE',\n    decision_reason = 'WAZUH_SSH_DRY_RUN_READY',\n    mapping_id = r.claim_mapping_id,\n    decided_at = statement_timestamp()\nFROM recorded AS r\nWHERE i.incident_id = r.incident_id\nRETURNING i.incident_id, i.event_id, i.mapping_id,\n          r.action_id AS dry_run_action_id, i.mode, i.decision;",
+        "options": {
+          "queryReplacement": "={{ [\n  ($json.body ?? $json).incident_id,\n  $('Wazuh - Look up source port').first().json.event_id,\n  $('Wazuh - Look up source port').first().json.mapping_id,\n  ($json.body ?? $json).switch,\n  ($json.body ?? $json).normalized_port\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2608,
+        352
+      ],
+      "id": "6f7c479e-f856-43bc-a57b-d43f426ca28d",
+      "name": "Wazuh - Record actuator dry-run",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  receipt: 'REVIEW_REQUIRED',\n  reason: 'DRY_RUN_RESPONSE_MISMATCH',\n  alert_id: $('Webhook').first().json.body.alert.id,\n  incident_id: $('Wazuh - Look up source port').first().json.incident_id\n} }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3392,
+        1408
+      ],
+      "id": "fbc1629a-5a6b-47f8-855d-aac2c64e17c1",
+      "name": "Wazuh - Report dry-run mismatch"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n    SELECT $1::jsonb AS alert\n)\nSELECT\n    input.alert ->> 'id' AS wazuh_alert_id,\n    e.event_key,\n    e.event_id,\n    i.incident_id,\n    i.decision,\n    i.decision_reason,\n    i.mapping_id,\n    a.action_id AS dry_run_action_id,\n    a.switch_name,\n    a.port_name,\n    CASE\n        WHEN e.event_id IS NULL THEN 'REVIEW_EVENT_MISSING'\n        WHEN e.raw_message::jsonb IS DISTINCT FROM input.alert\n            THEN 'REVIEW_ID_CONFLICT'\n        WHEN i.incident_id IS NULL THEN 'REVIEW_INCIDENT_MISSING'\n        WHEN i.decision = 'PENDING' THEN 'REVIEW_STILL_PENDING'\n        WHEN i.decision IN ('DENY', 'ALERT_ONLY') THEN 'RETURN_EXISTING'\n        WHEN i.status = 'NEW'\n         AND i.mode = 'DRY_RUN'\n         AND i.decision = 'WOULD_QUARANTINE'\n         AND i.decision_reason = 'WAZUH_SSH_DRY_RUN_READY'\n         AND a.action_id IS NOT NULL\n         AND a.claim_mapping_id = i.mapping_id\n         AND a.action = 'quarantine'\n         AND a.mode = 'DRY_RUN'\n         AND a.target_vlan = 999\n         AND a.actuator_status = 'DRY_RUN_READY'\n         AND a.verified IS FALSE\n            THEN 'DRY_RUN_RECORDED'\n        ELSE 'REVIEW_ACTION_STATE'\n    END AS action_route\nFROM input\nLEFT JOIN public.events AS e\n  ON e.event_source = 'WAZUH_MANAGER'\n AND e.event_type = 'SSH_AUTH_FAILED'\n AND e.event_key = 'WAZuh-' || (input.alert ->> 'id')\n AND e.is_simulated IS FALSE\nLEFT JOIN public.incidents AS i\n  ON i.event_id = e.event_id\nLEFT JOIN public.actuator_actions AS a\n  ON a.incident_id = i.incident_id\n AND a.source_ref = 'n8n:wazuh:ssh-dry-run'\n AND a.source_record = i.incident_id::text;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Webhook').first().json.body.alert ?? {})] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2864,
+        352
+      ],
+      "id": "90c41fbf-2d78-4b07-814e-d53df581d843",
+      "name": "Wazuh - Read dry-run action"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action_route }}",
+                    "rightValue": "RETURN_EXISTING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "bb58d418-6a38-43be-bf28-e4b8c3c7debb"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETURN_EXISTING"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "2a5ffcb7-3488-4d2e-b3e8-63aafbf3bf44",
+                    "leftValue": "={{ $json.action_route }}",
+                    "rightValue": "DRY_RUN_RECORDED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DRY_RUN_RECORDED"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        3120,
+        352
+      ],
+      "id": "2e842b3a-a2c7-4d3c-bac1-b72a82ab4272",
+      "name": "Wazuh - Route action state"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH inserted AS (\nINSERT INTO public.actuator_actions (\n    incident_id, action_at, switch_name, port_name, action, mode,\n    target_vlan, actuator_status, verified, reason,\n    source_ref, source_record, claim_mapping_id\n)\nSELECT\n    i.incident_id, statement_timestamp(), d.hostname, p.port_name,\n    'quarantine', 'APPLY', 999, 'APPLY_CLAIMED', false,\n    'Wazuh SSH policy rechecked before dispatch',\n    'n8n:wazuh:ssh-apply', i.incident_id::text, m.mapping_id\nFROM public.actuator_actions AS dry\nJOIN public.incidents AS i ON i.incident_id = dry.incident_id\nJOIN public.events AS e ON e.event_id = i.event_id\nJOIN public.endpoint_mappings AS m ON m.mapping_id = i.mapping_id\nJOIN public.switch_ports AS p ON p.port_id = m.port_id\nJOIN public.network_devices AS d ON d.device_id = p.device_id\nWHERE dry.action_id = $1::bigint\n  AND i.incident_id = $2::bigint\n  AND e.event_id = $3::bigint\n  AND m.mapping_id = $4::bigint\n\n  AND dry.source_ref = 'n8n:wazuh:ssh-dry-run'\n  AND dry.source_record = i.incident_id::text\n  AND dry.action = 'quarantine'\n  AND dry.mode = 'DRY_RUN'\n  AND dry.actuator_status = 'DRY_RUN_READY'\n  AND dry.verified IS FALSE\n  AND dry.target_vlan = 999\n  AND dry.claim_mapping_id = m.mapping_id\n  AND dry.switch_name = d.hostname\n  AND dry.port_name = p.port_name\n\n  AND i.mode = 'DRY_RUN'\n  AND i.status = 'NEW'\n  AND i.decision = 'WOULD_QUARANTINE'\n  AND i.decision_reason = 'WAZUH_SSH_DRY_RUN_READY'\n  AND public.wazuh_ssh_threshold_met(e.event_id)\n\n  AND m.endpoint_ip = e.source_ip\n  AND m.endpoint_mac IS NOT NULL\n  AND m.is_active IS TRUE\n  AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())\n  AND d.device_role = 'SWITCH'\n  AND d.hostname = 'SW-Access-2'\n  AND p.port_name = 'Ethernet0/1'\n  AND p.port_type = 'ACCESS'\n  AND p.policy_status = 'ELIGIBLE'\n  AND EXISTS (\n      SELECT 1\n      FROM public.quarantine_eligible_ports AS q\n      WHERE q.port_id = p.port_id\n  )\n  AND NOT EXISTS (\n      SELECT 1\n      FROM public.protected_ports AS x\n      WHERE x.port_id = p.port_id\n  )\n  AND NOT EXISTS (\n      SELECT 1\n      FROM public.actuator_actions AS prior\n      WHERE prior.incident_id = i.incident_id\n        AND prior.action = 'quarantine'\n        AND prior.mode = 'APPLY'\n  )\nON CONFLICT (source_ref, source_record) DO NOTHING\nRETURNING *\n), visible_claim AS (\nSELECT * FROM inserted\nUNION ALL\nSELECT a.* FROM public.actuator_actions AS a\nWHERE a.incident_id = $2::bigint\n AND a.source_ref = 'n8n:wazuh:ssh-apply'\n AND a.source_record = ($2::bigint)::text\n AND NOT EXISTS (SELECT 1 FROM inserted)\n)\nSELECT\n    $2::bigint AS incident_id,\n    $3::bigint AS event_id,\n    $4::bigint AS mapping_id,\n    $5::text AS wazuh_alert_id,\n    a.action_id AS claim_action_id,\n    a.switch_name,\n    a.port_name,\n    a.target_vlan,\n    a.actuator_status,\n    a.verified,\n    CASE\n        WHEN a.action_id IS NULL THEN 'REVIEW_NO_CLAIM'\n        WHEN a.claim_mapping_id IS DISTINCT FROM $4::bigint\n          OR a.switch_name IS DISTINCT FROM $6::text\n          OR a.port_name IS DISTINCT FROM $7::text\n          OR a.action <> 'quarantine'\n          OR a.mode <> 'APPLY'\n          OR a.target_vlan IS DISTINCT FROM 999\n            THEN 'REVIEW_CLAIM_MISMATCH'\n        WHEN a.actuator_status = 'APPLIED_VERIFIED' AND a.verified\n            THEN 'RETURN_VERIFIED'\n        WHEN a.actuator_status = 'APPLY_CLAIMED' AND NOT a.verified\n            THEN 'READY_TO_DISPATCH'\n        WHEN a.actuator_status = 'APPLY_IN_PROGRESS'\n            THEN 'CHECK_IN_PROGRESS'\n        ELSE 'REVIEW_ACTION_STATE'\n    END AS claim_route\nFROM (VALUES (1)) AS input(dummy)\nLEFT JOIN visible_claim AS a\n  ON a.incident_id = $2::bigint\n AND a.source_ref = 'n8n:wazuh:ssh-apply'\n AND a.source_record = ($2::bigint)::text;",
+        "options": {
+          "queryReplacement": "={{ [ $json.dry_run_action_id, $json.incident_id, $json.event_id, $json.mapping_id, $json.wazuh_alert_id, $json.switch_name, $json.port_name ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        3392,
+        352
+      ],
+      "id": "250cae6d-3aad-4711-8f17-55ab946bb0d5",
+      "name": "Wazuh - Claim quarantine apply",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.claim_route }}",
+                    "rightValue": "READY_TO_DISPATCH",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "71946d84-820c-40b9-8231-31dd761ccddf"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "READY_TO_DISPATCH"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "cf7ec9fe-47ce-4358-b13f-926f061e18c7",
+                    "leftValue": "={{ $json.claim_route }}",
+                    "rightValue": "RETURN_VERIFIED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETURN_VERIFIED"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        3648,
+        352
+      ],
+      "id": "49d40f9e-8121-4bfd-b834-78ee304b89ee",
+      "name": "Wazuh - Route apply claim"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://172.18.0.1:8088/apply",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { claim_action_id: String($json.claim_action_id) } }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3904,
+        352
+      ],
+      "id": "bcba4689-1ccd-4b4a-9456-0e782d034a27",
+      "name": "Wazuh - Dispatch quarantine apply",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    $1::bigint AS incident_id,\n    $2::bigint AS event_id,\n    $3::bigint AS mapping_id,\n    $4::text AS wazuh_alert_id,\n    a.action_id AS claim_action_id,\n    a.switch_name,\n    a.port_name,\n    a.target_vlan,\n    a.actuator_status,\n    a.verified,\n    CASE\n        WHEN a.action_id IS NULL THEN 'REVIEW_NO_CLAIM'\n        WHEN a.claim_mapping_id IS DISTINCT FROM $3::bigint\n          OR a.switch_name IS DISTINCT FROM $5::text\n          OR a.port_name IS DISTINCT FROM $6::text\n          OR a.action <> 'quarantine'\n          OR a.mode <> 'APPLY'\n          OR a.target_vlan IS DISTINCT FROM 999\n            THEN 'REVIEW_CLAIM_MISMATCH'\n        WHEN a.actuator_status = 'APPLIED_VERIFIED' AND a.verified\n            THEN 'RETURN_VERIFIED'\n        WHEN a.actuator_status = 'APPLY_CLAIMED' AND NOT a.verified\n            THEN 'READY_TO_DISPATCH'\n        WHEN a.actuator_status = 'APPLY_IN_PROGRESS'\n            THEN 'CHECK_IN_PROGRESS'\n        ELSE 'REVIEW_ACTION_STATE'\n    END AS claim_route\nFROM (VALUES (1)) AS input(dummy)\nLEFT JOIN public.actuator_actions AS a\n  ON a.incident_id = $1::bigint\n AND a.source_ref = 'n8n:wazuh:ssh-apply'\n AND a.source_record = ($1::bigint)::text;",
+        "options": {
+          "queryReplacement": "={{ [   $('Wazuh - Read dry-run action').first().json.incident_id,   $('Wazuh - Read dry-run action').first().json.event_id,   $('Wazuh - Read dry-run action').first().json.mapping_id,   $('Wazuh - Read dry-run action').first().json.wazuh_alert_id,   $('Wazuh - Read dry-run action').first().json.switch_name,   $('Wazuh - Read dry-run action').first().json.port_name ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        4160,
+        352
+      ],
+      "id": "52c1c3c8-af3d-465e-91fe-0423bd55db42",
+      "name": "Wazuh - Read apply result"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  receipt: $json.claim_route === 'RETURN_VERIFIED'\n    ? 'APPLIED_VERIFIED'\n    : 'APPLY_REQUIRES_REVIEW',\n  alert_id: $json.wazuh_alert_id,\n  event_id: String($json.event_id),\n  incident_id: String($json.incident_id),\n  claim_action_id: $json.claim_action_id == null ? null : String($json.claim_action_id),\n  execution_id: String($execution.id),\n  switch: $json.switch_name,\n  port: $json.port_name,\n  target_vlan: $json.target_vlan,\n  actuator_status: $json.actuator_status,\n  verified: $json.claim_route === 'RETURN_VERIFIED',\n  claim_route: $json.claim_route\n} }}",
+        "options": {
+          "responseCode": "={{ $json.claim_route === 'RETURN_VERIFIED' ? 200 : 409 }}"
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        4688,
+        352
+      ],
+      "id": "28998744-dc79-41fb-a259-fc9701a570a7",
+      "name": "Wazuh - Respond apply receipt"
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_CHAT_ID",
+        "text": "={{ [\n  '[DENY] WAZUH DMZ SSH',\n  'Incident #' + $json.incident_id + ' · Event #' + $json.event_id + ' · Alert #' + ($json.wazuh_alert_id ?? 'unknown'),\n  'Source IP: ' + ($json.source_ip ?? 'unknown'),\n  'Reason: ' + $json.decision_reason,\n  'Result: Isolation denied by policy · Execution #' + $execution.id\n].join('\\n') }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2864,
+        1408
+      ],
+      "id": "617b4093-b4f6-4a33-b42a-a1855be16f53",
+      "name": "Wazuh - Telegram mapping denied",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.incidents AS i\nSET decision = 'ALERT_ONLY',\n    decision_reason = 'WAZUH_SSH_REVIEW_SESSION_REQUIRED',\n    decided_at = statement_timestamp()\nFROM public.events AS e\nWHERE i.incident_id = $1::bigint\n  AND i.event_id = $2::bigint\n  AND e.event_id = i.event_id\n  AND $3::text = 'REVIEW_SESSION'\n  AND i.mode = 'OBSERVE'\n  AND i.status = 'NEW'\n  AND i.decision = 'PENDING'\n  AND i.decision_reason = 'AWAITING_POLICY_LOOKUP'\n  AND i.mapping_id IS NULL\n  AND e.event_source = 'WAZUH_MANAGER'\n  AND e.event_type = 'SSH_AUTH_FAILED'\n  AND e.is_simulated IS FALSE\n  AND e.raw_message::jsonb #>> '{rule,id}' = '5760'\n  AND e.raw_message::jsonb #>> '{agent,id}' = '001'\n  AND e.raw_message::jsonb #>> '{agent,name}' = 'DMZ-Server'\n  AND NOT EXISTS (\n      SELECT 1\n      FROM public.actuator_actions AS a\n      WHERE a.incident_id = i.incident_id\n  )\nRETURNING\n    'DECIDED'::text AS receipt,\n    e.raw_message::jsonb ->> 'id' AS alert_id,\n    e.event_id,\n    i.incident_id,\n    i.decision,\n    i.decision_reason,\n    i.status;",
+        "options": {
+          "queryReplacement": "={{ [   $json.incident_id,   $json.event_id,   $json.threshold_route ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1824,
+        1056
+      ],
+      "id": "5ebb365a-5699-47db-94d3-4821d3dc41b9",
+      "name": "Wazuh - Record session review",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const x = $json;\nconst ok = x.claim_route === 'RETURN_VERIFIED';\nreturn { json: { ...x, notify_after_dispatch: true, notification_text: [\n  '[' + (ok ? 'APPLIED_VERIFIED' : 'REVIEW') + '] WAZUH DMZ SSH',\n  'Incident #' + x.incident_id + ' · Event #' + x.event_id + ' · Alert #' + x.wazuh_alert_id,\n  'Claim #' + (x.claim_action_id ?? 'unknown') + ' · Target: ' + x.switch_name + ' / ' + x.port_name,\n  'Actuator status: ' + (x.actuator_status ?? 'unknown'),\n  ok ? 'Result: VLAN 999 verified in actuator DB record' : 'Result: Administrator review required; do not assume isolation failed',\n  'Execution #' + $execution.id\n].join('\\n') } };"
+      },
+      "name": "Wazuh - Prepare apply notification",
+      "id": "1f256758-94a2-4a00-a228-cdf42a6788d4",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        4432,
+        352
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_CHAT_ID",
+        "text": "={{ $('Wazuh - Prepare apply notification').first().json.notification_text }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        5328,
+        352
+      ],
+      "id": "96c497b9-f5af-4b2b-a699-d2eccf03733c",
+      "name": "Wazuh - Notify apply result after receipt",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## Receive Wazuh alerts",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 1",
+      "id": "3a6c8252-7800-49a3-96b6-5bd4e2fa53c5",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        0,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Match SSH sessions and count failures",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 2",
+      "id": "ac28f57f-9c0b-47fb-a1bf-d28c74f4f9aa",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1056,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Validate the source port",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 3",
+      "id": "159e04ca-6121-4de2-8b3c-40a3578539bc",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2112,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Read the action result",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 4",
+      "id": "734c64d4-eede-4654-802d-05985736213a",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3152,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "content": "## Return the receipt and notify",
+        "height": 170,
+        "width": 850
+      },
+      "name": "Guide 5",
+      "id": "5c9651f4-144b-4f55-ab8b-71ff1334581c",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        4208,
+        0
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "aefc1913-1047-44d7-ab0c-1404e4128ce8",
+              "leftValue": "={{ $json.notify_after_dispatch === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Wazuh - Notify only dispatched result?",
+      "id": "025f9e2b-cabf-4cb6-9c07-902c625acad1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        5072,
+        352
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Route alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Create event & incident": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Route incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Route alert": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Create event & incident",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Store SSH connection",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Reject unsupported alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Store SSH connection": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Verify connection receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Verify connection receipt": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - ACK stored connection",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report receipt error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Route incident": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - ACK existing decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Match SSH session and count failures",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Read dry-run action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report incident review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Match SSH session and count failures": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Route threshold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Route threshold": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Look up source port",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Record below threshold",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Record session review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Record below threshold": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Below threshold recorded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Look up source port": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Route mapping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Route mapping": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Request actuator dry-run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - ACK existing decision",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wazuh - Telegram mapping denied",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report threshold review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Below threshold recorded?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - ACK existing decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report threshold review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Request actuator dry-run": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Dry-run matches request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Dry-run matches request?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Record actuator dry-run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report dry-run mismatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Record actuator dry-run": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Read dry-run action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Read dry-run action": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Route action state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Route action state": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - ACK existing decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Claim quarantine apply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report incident review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Claim quarantine apply": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Route apply claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Route apply claim": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Dispatch quarantine apply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Respond apply receipt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Report incident review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Dispatch quarantine apply": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Read apply result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wazuh - Read apply result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Read apply result": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Prepare apply notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Record session review": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Report threshold review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Prepare apply notification": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Respond apply receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Respond apply receipt": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Notify only dispatched result?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh - Notify only dispatched result?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh - Notify apply result after receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": []
+}

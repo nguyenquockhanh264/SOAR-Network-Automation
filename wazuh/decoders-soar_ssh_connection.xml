@@ -1,0 +1,6 @@
+<decoder name="soar-ssh-connection">
+  <parent>sshd</parent>
+  <prematch>^Connection from </prematch>
+  <regex offset="after_prematch">^(\S+) port (\d+) on (\S+) port (\d+)</regex>
+  <order>srcip,srcport,dstip,dstport</order>
+</decoder>

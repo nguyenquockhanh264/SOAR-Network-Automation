@@ -1,0 +1,9 @@
+<group name="local,soar_ssh,">
+  <rule id="100002" level="3">
+    <if_sid>5700</if_sid>
+    <match type="pcre2">^Connection from </match>
+    <dstip>192.168.50.10</dstip>
+    <dstport>22</dstport>
+    <description>DMZ SSH connection to $(dstip) port $(dstport)</description>
+  </rule>
+</group>

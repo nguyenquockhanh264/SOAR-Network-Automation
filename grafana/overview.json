@@ -1,0 +1,2258 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Monitor SNMP polling, authentication risk, incidents and response actions. The risk view selector affects only the authentication table.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH inventory(device_host, device_name, if_index) AS (\r\n  VALUES\r\n    ('192.168.10.253' :: inet, 'SW-Access-1', 1),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 2),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 3),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 4),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 7),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 1),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 2),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 3),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 7),\r\n('192.168.10.254' :: inet, 'Core-R1', 1),\r\n('192.168.10.254' :: inet, 'Core-R1', 2),\r\n('192.168.10.254' :: inet, 'Core-R1', 3),\r\n('192.168.10.254' :: inet, 'Core-R1', 4),\r\n('192.168.10.254' :: inet, 'Core-R1', 8),\r\n('192.168.20.254' :: inet, 'Branch-R2', 1),\r\n('192.168.20.254' :: inet, 'Branch-R2', 2),\r\n('192.168.20.254' :: inet, 'Branch-R2', 7),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 1),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 2),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 6)\r\n),\r\nselected AS (\r\n  SELECT\r\n    *\r\n  FROM\r\n    inventory\r\n  WHERE\r\n    host(device_host) IN (${snmp_device:sqlstring})\r\n),\r\nlatest AS (\r\n  SELECT\r\n    d.device_host,\r\n    d.device_name,\r\n    d.if_index,\r\n    s.*\r\n  FROM\r\n    selected d\r\n    LEFT JOIN LATERAL (\r\n      SELECT\r\n        polled_at,\r\n        poll_result,\r\n        admin_status,\r\n        oper_status,\r\n        last_ok_at,\r\n        if_name,\r\n        uptime_ticks\r\n      FROM\r\n        public.snmp_interface_samples s\r\n      WHERE\r\n        s.device_host = d.device_host\r\n        AND s.if_index = d.if_index\r\n        AND s.polled_at <= now()\r\n      ORDER BY\r\n        s.polled_at DESC,\r\n        s.sample_no DESC\r\n      LIMIT\r\n        1\r\n    ) s ON true\r\n)\r\nSELECT\r\n  count(DISTINCT device_host) AS \"Devices\"\r\nFROM\r\n  latest",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Monitored devices",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "A device counts only when every monitored interface returned a successful poll in the last 90 seconds.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH inventory(device_host, device_name, if_index) AS (\r\n  VALUES\r\n    ('192.168.10.253' :: inet, 'SW-Access-1', 1),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 2),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 3),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 4),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 7),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 1),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 2),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 3),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 7),\r\n('192.168.10.254' :: inet, 'Core-R1', 1),\r\n('192.168.10.254' :: inet, 'Core-R1', 2),\r\n('192.168.10.254' :: inet, 'Core-R1', 3),\r\n('192.168.10.254' :: inet, 'Core-R1', 4),\r\n('192.168.10.254' :: inet, 'Core-R1', 8),\r\n('192.168.20.254' :: inet, 'Branch-R2', 1),\r\n('192.168.20.254' :: inet, 'Branch-R2', 2),\r\n('192.168.20.254' :: inet, 'Branch-R2', 7),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 1),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 2),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 6)\r\n),\r\nselected AS (\r\n  SELECT\r\n    *\r\n  FROM\r\n    inventory\r\n  WHERE\r\n    host(device_host) IN (${snmp_device:sqlstring})\r\n),\r\nlatest AS (\r\n  SELECT\r\n    d.device_host,\r\n    d.device_name,\r\n    d.if_index,\r\n    s.*\r\n  FROM\r\n    selected d\r\n    LEFT JOIN LATERAL (\r\n      SELECT\r\n        polled_at,\r\n        poll_result,\r\n        admin_status,\r\n        oper_status,\r\n        last_ok_at,\r\n        if_name,\r\n        uptime_ticks\r\n      FROM\r\n        public.snmp_interface_samples s\r\n      WHERE\r\n        s.device_host = d.device_host\r\n        AND s.if_index = d.if_index\r\n        AND s.polled_at <= now()\r\n      ORDER BY\r\n        s.polled_at DESC,\r\n        s.sample_no DESC\r\n      LIMIT\r\n        1\r\n    ) s ON true\r\n)\r\nSELECT\r\n  count(*) AS \"Reporting devices\"\r\nFROM\r\n  (\r\n    SELECT\r\n      device_host\r\n    FROM\r\n      latest\r\n    GROUP BY\r\n      device_host\r\n    HAVING\r\n      bool_and(\r\n        coalesce(\r\n          poll_result = 'ok'\r\n          AND polled_at >= now() - interval '90 seconds',\r\n          false\r\n        )\r\n      )\r\n  ) q",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "SNMP devices",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Counts interfaces with a successful SNMP poll in the last 90 seconds, including interfaces that are down.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH inventory(device_host, device_name, if_index) AS (\r\n  VALUES\r\n    ('192.168.10.253' :: inet, 'SW-Access-1', 1),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 2),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 3),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 4),\r\n('192.168.10.253' :: inet, 'SW-Access-1', 7),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 1),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 2),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 3),\r\n('192.168.20.253' :: inet, 'SW-Access-2', 7),\r\n('192.168.10.254' :: inet, 'Core-R1', 1),\r\n('192.168.10.254' :: inet, 'Core-R1', 2),\r\n('192.168.10.254' :: inet, 'Core-R1', 3),\r\n('192.168.10.254' :: inet, 'Core-R1', 4),\r\n('192.168.10.254' :: inet, 'Core-R1', 8),\r\n('192.168.20.254' :: inet, 'Branch-R2', 1),\r\n('192.168.20.254' :: inet, 'Branch-R2', 2),\r\n('192.168.20.254' :: inet, 'Branch-R2', 7),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 1),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 2),\r\n('192.168.50.253' :: inet, 'SW-DMZ', 6)\r\n),\r\nselected AS (\r\n  SELECT\r\n    *\r\n  FROM\r\n    inventory\r\n  WHERE\r\n    host(device_host) IN (${snmp_device:sqlstring})\r\n),\r\nlatest AS (\r\n  SELECT\r\n    d.device_host,\r\n    d.device_name,\r\n    d.if_index,\r\n    s.*\r\n  FROM\r\n    selected d\r\n    LEFT JOIN LATERAL (\r\n      SELECT\r\n        polled_at,\r\n        poll_result,\r\n        admin_status,\r\n        oper_status,\r\n        last_ok_at,\r\n        if_name,\r\n        uptime_ticks\r\n      FROM\r\n        public.snmp_interface_samples s\r\n      WHERE\r\n        s.device_host = d.device_host\r\n        AND s.if_index = d.if_index\r\n        AND s.polled_at <= now()\r\n      ORDER BY\r\n        s.polled_at DESC,\r\n        s.sample_no DESC\r\n      LIMIT\r\n        1\r\n    ) s ON true\r\n)\r\nSELECT\r\n  count(*) FILTER(\r\n    WHERE\r\n      poll_result = 'ok'\r\n      AND polled_at >= now() - interval '90 seconds'\r\n  ) AS \"Reporting interfaces\"\r\nFROM\r\n  latest",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "SNMP interfaces",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "locale"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  count(*) AS \"Events\"\r\nFROM\r\n  public.events e\r\nWHERE\r\n  $__timeFilter(e.received_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Events received",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Counts verified quarantine actions in the selected period. A port can appear more than once. Dry runs and recoveries are excluded.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  count(*) AS \"Quarantines\"\r\nFROM\r\n  public.actuator_actions a\r\n  JOIN public.incidents i ON i.incident_id = a.incident_id\r\n  JOIN public.events e ON e.event_id = i.event_id\r\nWHERE\r\n  $__timeFilter(a.action_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\n  AND a.action = 'quarantine'\r\n  AND a.mode = 'APPLY'\r\n  AND a.verified IS TRUE\r\n  AND a.actuator_status = 'APPLIED_VERIFIED'",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Verified quarantines",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "id": 7,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  count(*) AS \"Recoveries\"\r\nFROM\r\n  public.actuator_actions a\r\n  JOIN public.incidents i ON i.incident_id = a.incident_id\r\n  JOIN public.events e ON e.event_id = i.event_id\r\nWHERE\r\n  $__timeFilter(a.action_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\n  AND a.action = 'recover'\r\n  AND a.mode = 'APPLY'\r\n  AND a.verified IS TRUE\r\n  AND a.actuator_status = 'APPLIED_VERIFIED'",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Verified recoveries",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Uses the latest sample for each interface regardless of the time range. Last success shows the most recent successful poll across interfaces on each device.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "minWidth": 80
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "id": 8,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "IP"
+          }
+        ]
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH inventory(device_host, device_name, if_index) AS (\n  VALUES\n    ('192.168.10.253' :: inet, 'SW-Access-1', 1),\n('192.168.10.253' :: inet, 'SW-Access-1', 2),\n('192.168.10.253' :: inet, 'SW-Access-1', 3),\n('192.168.10.253' :: inet, 'SW-Access-1', 4),\n('192.168.10.253' :: inet, 'SW-Access-1', 7),\n('192.168.20.253' :: inet, 'SW-Access-2', 1),\n('192.168.20.253' :: inet, 'SW-Access-2', 2),\n('192.168.20.253' :: inet, 'SW-Access-2', 3),\n('192.168.20.253' :: inet, 'SW-Access-2', 7),\n('192.168.10.254' :: inet, 'Core-R1', 1),\n('192.168.10.254' :: inet, 'Core-R1', 2),\n('192.168.10.254' :: inet, 'Core-R1', 3),\n('192.168.10.254' :: inet, 'Core-R1', 4),\n('192.168.10.254' :: inet, 'Core-R1', 8),\n('192.168.20.254' :: inet, 'Branch-R2', 1),\n('192.168.20.254' :: inet, 'Branch-R2', 2),\n('192.168.20.254' :: inet, 'Branch-R2', 7),\n('192.168.50.253' :: inet, 'SW-DMZ', 1),\n('192.168.50.253' :: inet, 'SW-DMZ', 2),\n('192.168.50.253' :: inet, 'SW-DMZ', 6)\n),\nselected AS (\n  SELECT\n    *\n  FROM\n    inventory\n  WHERE\n    host(device_host) IN (${snmp_device:sqlstring})\n),\nlatest AS (\n  SELECT\n    d.device_host,\n    d.device_name,\n    d.if_index,\n    s.*\n  FROM\n    selected d\n    LEFT JOIN LATERAL (\n      SELECT\n        polled_at,\n        poll_result,\n        admin_status,\n        oper_status,\n        last_ok_at,\n        if_name,\n        uptime_ticks\n      FROM\n        public.snmp_interface_samples s\n      WHERE\n        s.device_host = d.device_host\n        AND s.if_index = d.if_index\n        AND s.polled_at <= now()\n      ORDER BY\n        s.polled_at DESC,\n        s.sample_no DESC\n      LIMIT\n        1\n    ) s ON true\n)\nSELECT\n  device_name AS \"Device\",\n  host(device_host) AS \"IP address\",\n  count(*) AS \"Interfaces\",\n  count(*) FILTER(\n    WHERE\n      poll_result = 'ok'\n      AND polled_at >= now() - interval '90 seconds'\n  ) AS \"Successful polls (90 s)\",\n  CASE\n    WHEN count(polled_at) = 0 THEN 'No samples'\n    WHEN bool_and(\n      coalesce(\n        poll_result = 'ok'\n        AND polled_at >= now() - interval '90 seconds',\n        false\n      )\n    ) THEN 'Healthy'\n    ELSE 'Check interfaces'\n  END AS \"Polling status\",\n  min(polled_at) AS \"Oldest current sample\",\n  max(polled_at) AS \"Last poll\",\n  max(last_ok_at) AS \"Last success\"\nFROM\n  latest\nGROUP BY\n  device_name,\n  device_host\nORDER BY\n  device_name",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "SNMP polling by device",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Events are grouped by receipt time. SSH connection events are distinct from authentication failures.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "bars",
+            "fillOpacity": 65,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "showValues": false,
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 14,
+        "x": 0,
+        "y": 12
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  $__timeGroupAlias(e.received_at, $__interval),\r\n  e.event_type AS metric,\r\n  count(*) :: double precision AS value\r\nFROM\r\n  public.events e\r\nWHERE\r\n  $__timeFilter(e.received_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\nGROUP BY\r\n  1,\r\n  2\r\nORDER BY\r\n  1,\r\n  2",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Events over time",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Uses the decision time. Recent incidents also includes pending cases by creation time. An incident decision does not confirm execution.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 10,
+        "x": 14,
+        "y": 12
+      },
+      "id": 10,
+      "options": {
+        "barRadius": 0,
+        "barWidth": 0.75,
+        "fullHighlight": false,
+        "groupWidth": 0.7,
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "showValue": "always",
+        "stacking": "none",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        },
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  coalesce(i.decision, 'Undecided') AS \"Decision\",\r\n  count(*) AS \"Incidents\"\r\nFROM\r\n  public.incidents i\r\n  JOIN public.events e ON e.event_id = i.event_id\r\nWHERE\r\n  $__timeFilter(i.decided_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\nGROUP BY\r\n  1\r\nORDER BY\r\n  2 DESC",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Incident decisions",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Live shows the latest 100 scored VTY and DMZ SSH events in the selected period. Demo shows synthetic examples only and ignores event filters. Scores indicate review priority. A missing score requires review.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "minWidth": 80
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Risk score"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic",
+                  "valueDisplayMode": "text"
+                }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "value": null,
+                      "color": "green"
+                    },
+                    {
+                      "value": 40,
+                      "color": "yellow"
+                    },
+                    {
+                      "value": 60,
+                      "color": "orange"
+                    },
+                    {
+                      "value": 80,
+                      "color": "red"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Risk level"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "LOW": {
+                        "text": "Low",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "MEDIUM": {
+                        "text": "Medium",
+                        "color": "yellow",
+                        "index": 1
+                      },
+                      "HIGH": {
+                        "text": "High",
+                        "color": "orange",
+                        "index": 2
+                      },
+                      "CRITICAL": {
+                        "text": "Critical",
+                        "color": "red",
+                        "index": 3
+                      },
+                      "REVIEW": {
+                        "text": "Review",
+                        "color": "gray",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Received at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 175
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Source"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Source IP"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Service"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failures (60 s)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Decision"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 185
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 10
+      },
+      "id": 18,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "IP"
+          }
+        ]
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH risk AS (\n SELECT e.received_at ts, 'Live' AS origin, e.event_id,\n host(e.source_ip) AS ip, CASE WHEN e.event_type='VTY_LOGIN_FAILED' THEN 'VTY' ELSE 'DMZ SSH' END AS service,\n e.failures_60s n, e.risk_score score, e.risk_level lvl, i.decision, e.risk_version ver\n FROM public.events e LEFT JOIN public.incidents i ON i.event_id=e.event_id\n WHERE ${risk_view:sqlstring}='Live' AND $__timeFilter(e.received_at)\n AND e.event_type IN ('VTY_LOGIN_FAILED','SSH_AUTH_FAILED') AND e.event_type IN (${scenario:sqlstring})\n AND e.is_simulated IS FALSE AND 'real' IN (${data_kind:sqlstring})\n AND e.risk_version='auth_v1'\n UNION ALL\n SELECT NULL::timestamptz,'Demo',NULL::bigint,'192.0.2.1',service,n,score,lvl,NULL,'auth_v1'\n FROM (VALUES ('VTY',1,30,'LOW'),('DMZ SSH',2,40,'MEDIUM'),('VTY',3,70,'HIGH'),\n ('DMZ SSH',3,60,'HIGH'),('DMZ SSH',4,80,'CRITICAL'),('VTY',6,100,'CRITICAL'),\n ('DMZ SSH',0,NULL,'REVIEW')) d(service,n,score,lvl)\n WHERE ${risk_view:sqlstring}='Demo'\n)\nSELECT ts AS \"Received at\", origin AS \"Source\",event_id AS \"Event ID\",ip AS \"Source IP\",\n service AS \"Service\",n AS \"Failures (60 s)\",score AS \"Risk score\", lvl AS \"Risk level\",\n decision AS \"Decision\",ver AS \"Version\" FROM risk\nORDER BY ts DESC NULLS LAST,event_id DESC,score DESC NULLS LAST LIMIT 100",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Authentication risk scoring · ${risk_view}",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Green indicates up, red indicates down and yellow indicates administratively down. Gray marks an unknown state, a failed poll or a sample older than 90 seconds. Gaps indicate missing baseline data. For detail, select one device and a range of up to 24 hours.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "axisPlacement": "auto",
+            "fillOpacity": 85,
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineWidth": 0,
+            "spanNulls": false
+          },
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "#8e8e8e",
+                  "text": "Unknown / stale"
+                },
+                "1": {
+                  "color": "green",
+                  "text": "Up"
+                },
+                "2": {
+                  "color": "red",
+                  "text": "Down"
+                },
+                "3": {
+                  "color": "yellow",
+                  "text": "Admin down"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "id": 11,
+      "options": {
+        "alignValue": "left",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "showValue": "never",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH inventory(device_host, device_name, if_index) AS (\n  VALUES\n    ('192.168.10.253' :: inet, 'SW-Access-1', 1),\n('192.168.10.253' :: inet, 'SW-Access-1', 2),\n('192.168.10.253' :: inet, 'SW-Access-1', 3),\n('192.168.10.253' :: inet, 'SW-Access-1', 4),\n('192.168.10.253' :: inet, 'SW-Access-1', 7),\n('192.168.20.253' :: inet, 'SW-Access-2', 1),\n('192.168.20.253' :: inet, 'SW-Access-2', 2),\n('192.168.20.253' :: inet, 'SW-Access-2', 3),\n('192.168.20.253' :: inet, 'SW-Access-2', 7),\n('192.168.10.254' :: inet, 'Core-R1', 1),\n('192.168.10.254' :: inet, 'Core-R1', 2),\n('192.168.10.254' :: inet, 'Core-R1', 3),\n('192.168.10.254' :: inet, 'Core-R1', 4),\n('192.168.10.254' :: inet, 'Core-R1', 8),\n('192.168.20.254' :: inet, 'Branch-R2', 1),\n('192.168.20.254' :: inet, 'Branch-R2', 2),\n('192.168.20.254' :: inet, 'Branch-R2', 7),\n('192.168.50.253' :: inet, 'SW-DMZ', 1),\n('192.168.50.253' :: inet, 'SW-DMZ', 2),\n('192.168.50.253' :: inet, 'SW-DMZ', 6)\n),\nselected AS (\n  SELECT\n    *\n  FROM\n    inventory\n  WHERE\n    host(device_host) IN (${snmp_device:sqlstring})\n),\nsamples AS (\n  SELECT\n    s.*,\n    d.device_name,\n    lead(s.polled_at) OVER(\n      PARTITION BY s.device_host,\n      s.if_index\n      ORDER BY\n        s.polled_at,\n        s.sample_no\n    ) AS next_at\n  FROM\n    public.snmp_interface_samples s\n    JOIN selected d USING(device_host, if_index)\n  WHERE\n    s.polled_at >= $__timeFrom() :: timestamptz - interval '90 seconds'\n    AND s.polled_at <= least($__timeTo() :: timestamptz, now())\n),\npoints AS (\n  SELECT\n    greatest(polled_at, $__timeFrom() :: timestamptz) AS time,\n    device_name || ' / ' || coalesce(if_name, 'ifIndex ' || if_index :: text) AS metric,\n    CASE\n      WHEN poll_result IS DISTINCT\n      FROM\n        'ok' THEN 0\n        WHEN admin_status = 2 THEN 3\n        WHEN oper_status = 1 THEN 1\n        WHEN oper_status = 2 THEN 2\n        ELSE 0\n    END :: double precision AS value\n  FROM\n    samples\n  UNION\n  ALL\n  SELECT\n    greatest(\n      polled_at + interval '90 seconds',\n      $__timeFrom() :: timestamptz\n    ),\n    device_name || ' / ' || coalesce(if_name, 'ifIndex ' || if_index :: text),\n    0 :: double precision\n  FROM\n    samples\n  WHERE\n    (\n      next_at IS NULL\n      OR next_at > polled_at + interval '90 seconds'\n    )\n    AND polled_at + interval '90 seconds' <= least($__timeTo() :: timestamptz, now())\n)\nSELECT\n  time,\n  metric,\n  value\nFROM\n  points\nORDER BY\n  time,\n  metric",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Interface state history",
+      "type": "state-timeline",
+      "timeFrom": "24h",
+      "hideTimeOverride": false
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Samples older than 90 seconds appear as stale. A timeout alone does not establish that a port is down.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "minWidth": 80
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "id": 12,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH inventory(device_host, device_name, if_index) AS (\n  VALUES\n    ('192.168.10.253' :: inet, 'SW-Access-1', 1),\n('192.168.10.253' :: inet, 'SW-Access-1', 2),\n('192.168.10.253' :: inet, 'SW-Access-1', 3),\n('192.168.10.253' :: inet, 'SW-Access-1', 4),\n('192.168.10.253' :: inet, 'SW-Access-1', 7),\n('192.168.20.253' :: inet, 'SW-Access-2', 1),\n('192.168.20.253' :: inet, 'SW-Access-2', 2),\n('192.168.20.253' :: inet, 'SW-Access-2', 3),\n('192.168.20.253' :: inet, 'SW-Access-2', 7),\n('192.168.10.254' :: inet, 'Core-R1', 1),\n('192.168.10.254' :: inet, 'Core-R1', 2),\n('192.168.10.254' :: inet, 'Core-R1', 3),\n('192.168.10.254' :: inet, 'Core-R1', 4),\n('192.168.10.254' :: inet, 'Core-R1', 8),\n('192.168.20.254' :: inet, 'Branch-R2', 1),\n('192.168.20.254' :: inet, 'Branch-R2', 2),\n('192.168.20.254' :: inet, 'Branch-R2', 7),\n('192.168.50.253' :: inet, 'SW-DMZ', 1),\n('192.168.50.253' :: inet, 'SW-DMZ', 2),\n('192.168.50.253' :: inet, 'SW-DMZ', 6)\n),\nselected AS (\n  SELECT\n    *\n  FROM\n    inventory\n  WHERE\n    host(device_host) IN (${snmp_device:sqlstring})\n),\nlatest AS (\n  SELECT\n    d.device_host,\n    d.device_name,\n    d.if_index,\n    s.*\n  FROM\n    selected d\n    LEFT JOIN LATERAL (\n      SELECT\n        polled_at,\n        poll_result,\n        admin_status,\n        oper_status,\n        last_ok_at,\n        if_name,\n        uptime_ticks\n      FROM\n        public.snmp_interface_samples s\n      WHERE\n        s.device_host = d.device_host\n        AND s.if_index = d.if_index\n        AND s.polled_at <= now()\n      ORDER BY\n        s.polled_at DESC,\n        s.sample_no DESC\n      LIMIT\n        1\n    ) s ON true\n)\nSELECT\n  device_name AS \"Device\",\n  coalesce(if_name, 'ifIndex ' || if_index :: text) AS \"Port\",\n  if_index AS \"ifIndex\",\n  CASE\n    WHEN polled_at IS NULL THEN 'No samples'\n    WHEN polled_at < now() - interval '90 seconds' THEN 'Stale'\n    WHEN poll_result IS DISTINCT\n    FROM\n      'ok' THEN 'Poll error'\n      WHEN admin_status = 2 THEN 'Admin down'\n      WHEN oper_status = 1 THEN 'Up'\n      WHEN oper_status = 2 THEN 'Down'\n      ELSE 'Unknown'\n  END AS \"Status\",\n  poll_result AS \"Poll result\",\n  admin_status AS \"Admin\",\n  oper_status AS \"Oper\",\n  round(\n    extract(\n      epoch\n      FROM\n        now() - polled_at\n    )\n  ) :: bigint AS \"Sample age (s)\",\n  polled_at AS \"Last poll\",\n  last_ok_at AS \"Last success\"\nFROM\n  latest\nORDER BY\n  device_name,\n  if_index",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Current interface status",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "id": 13,
+      "options": {
+        "barRadius": 0,
+        "barWidth": 0.75,
+        "fullHighlight": false,
+        "groupWidth": 0.7,
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "showValue": "always",
+        "stacking": "none",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        },
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  coalesce(a.action, '?') || ' / ' || coalesce(a.mode, '?') || ' / ' || coalesce(a.actuator_status, '?') AS \"Action / mode / outcome\",\r\n  count(*) AS \"Actions\"\r\nFROM\r\n  public.actuator_actions a\r\n  JOIN public.incidents i ON i.incident_id = a.incident_id\r\n  JOIN public.events e ON e.event_id = i.event_id\r\nWHERE\r\n  $__timeFilter(a.action_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\nGROUP BY\r\n  1\r\nORDER BY\r\n  2 DESC",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Response actions by outcome",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 56
+      },
+      "id": 14,
+      "options": {
+        "barRadius": 0,
+        "barWidth": 0.75,
+        "fullHighlight": false,
+        "groupWidth": 0.7,
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "showValue": "always",
+        "stacking": "none",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        },
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  e.event_type AS \"Event type\",\r\n  count(*) AS \"Events\"\r\nFROM\r\n  public.events e\r\nWHERE\r\n  $__timeFilter(e.received_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\nGROUP BY\r\n  1\r\nORDER BY\r\n  2 DESC",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Events by type",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Shows the 50 most recent incidents by creation time, including pending decisions.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "minWidth": 80
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event type"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 232
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Incident ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 139
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Simulated"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 134
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mode"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 151
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Created at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 178
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Decided at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 178
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Reason"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 330
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Decision"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 175
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Source IP"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 145
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 65
+      },
+      "id": 15,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  i.created_at AS \"Created at\",\n  i.decided_at AS \"Decided at\",\n  i.incident_id AS \"Incident ID\",\n  e.event_id AS \"Event ID\",\n  e.event_type AS \"Event type\",\n  host(e.source_ip) AS \"Source IP\",\n  e.is_simulated AS \"Simulated\",\n  i.mode AS \"Mode\",\n  i.decision AS \"Decision\",\n  i.status AS \"Status\",\n  i.decision_reason AS \"Reason\"\nFROM\n  public.incidents i\n  JOIN public.events e ON e.event_id = i.event_id\nWHERE\n  $__timeFilter(i.created_at)\n  AND e.event_type IN (${scenario:sqlstring})\n  AND (\n    CASE\n      WHEN e.is_simulated IS FALSE THEN 'real'\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\n      ELSE 'unknown'\n    END\n  ) IN (${data_kind:sqlstring})\nORDER BY\n  i.created_at DESC,\n  i.incident_id DESC\nLIMIT\n  50",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Recent incidents",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Shows up to 50 actions. Recovery restores the original VLAN.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "minWidth": 80
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Verified"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 97
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Target VLAN"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Incident decision"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 174
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Action time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 178
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Outcome"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Switch"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 75
+      },
+      "id": 16,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  a.action_at AS \"Action time\",\r\n  a.action_id AS \"Action ID\",\r\n  a.incident_id AS \"Incident ID\",\r\n  a.switch_name AS \"Switch\",\r\n  a.port_name AS \"Port\",\r\n  a.action AS \"Action\",\r\n  a.mode AS \"Mode\",\r\n  a.target_vlan AS \"Target VLAN\",\r\n  a.actuator_status AS \"Outcome\",\r\n  a.verified AS \"Verified\",\r\n  i.decision AS \"Incident decision\",\r\n  e.is_simulated AS \"Simulated\"\r\nFROM\r\n  public.actuator_actions a\r\n  JOIN public.incidents i ON i.incident_id = a.incident_id\r\n  JOIN public.events e ON e.event_id = i.event_id\r\nWHERE\r\n  $__timeFilter(a.action_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\nORDER BY\r\n  a.action_at DESC,\r\n  a.action_id DESC\r\nLIMIT\r\n  50",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Quarantine, recovery and dry runs",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ag4rzitwjusqoe"
+      },
+      "description": "Only incidents whose recorded reason contains INTERFACE_FLAPPING appear here. The original reason is preserved.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "minWidth": 80
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Decision"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 173
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Simulated"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Source IP"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 241
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 265
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Incident ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 182
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Decided at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 178
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Reason"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 330
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 85
+      },
+      "id": 17,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "12.4.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ag4rzitwjusqoe"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  i.decided_at AS \"Decided at\",\r\n  i.incident_id AS \"Incident ID\",\r\n  e.event_id AS \"Event ID\",\r\n  host(e.source_ip) AS \"Source IP\",\r\n  e.is_simulated AS \"Simulated\",\r\n  i.decision AS \"Decision\",\r\n  i.decision_reason AS \"Reason\"\r\nFROM\r\n  public.incidents i\r\n  JOIN public.events e ON e.event_id = i.event_id\r\nWHERE\r\n  $__timeFilter(i.decided_at)\r\n  AND e.event_type IN (${scenario:sqlstring})\r\n  AND (\r\n    CASE\r\n      WHEN e.is_simulated IS FALSE THEN 'real'\r\n      WHEN e.is_simulated IS TRUE THEN 'simulated'\r\n      ELSE 'unknown'\r\n    END\r\n  ) IN (${data_kind:sqlstring})\r\n  AND e.event_type = 'INTERFACE_STATE_CHANGE'\r\n  AND i.decision_reason ILIKE '%INTERFACE_FLAPPING%'\r\nORDER BY\r\n  i.decided_at DESC,\r\n  i.incident_id DESC\r\nLIMIT\r\n  30",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Interface flapping alerts",
+      "type": "table"
+    }
+  ],
+  "preload": false,
+  "refresh": "30s",
+  "schemaVersion": 42,
+  "tags": [
+    "SOAR",
+    "SNMP"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "ag4rzitwjusqoe"
+        },
+        "definition": "SELECT name AS __text,ip AS __value FROM (VALUES ('SW-Access-1','192.168.10.253'),('SW-Access-2','192.168.20.253'),('Core-R1','192.168.10.254'),('Branch-R2','192.168.20.254'),('SW-DMZ','192.168.50.253')) d(name,ip) ORDER BY name",
+        "includeAll": true,
+        "label": "SNMP device",
+        "multi": true,
+        "name": "snmp_device",
+        "options": [],
+        "query": "SELECT name AS __text,ip AS __value FROM (VALUES ('SW-Access-1','192.168.10.253'),('SW-Access-2','192.168.20.253'),('Core-R1','192.168.10.254'),('Branch-R2','192.168.20.254'),('SW-DMZ','192.168.50.253')) d(name,ip) ORDER BY name",
+        "refresh": 1,
+        "regexApplyTo": "value",
+        "type": "query"
+      },
+      {
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "ag4rzitwjusqoe"
+        },
+        "definition": "SELECT DISTINCT event_type AS __text,event_type AS __value FROM public.events ORDER BY 1",
+        "includeAll": true,
+        "label": "Event type",
+        "multi": true,
+        "name": "scenario",
+        "options": [],
+        "query": "SELECT DISTINCT event_type AS __text,event_type AS __value FROM public.events ORDER BY 1",
+        "refresh": 1,
+        "regexApplyTo": "value",
+        "type": "query"
+      },
+      {
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "ag4rzitwjusqoe"
+        },
+        "definition": "SELECT label AS __text,value AS __value FROM (VALUES ('Live','real'),('Simulated','simulated'),('Unclassified','unknown')) d(label,value)",
+        "includeAll": true,
+        "label": "Event data",
+        "multi": true,
+        "name": "data_kind",
+        "options": [],
+        "query": "SELECT label AS __text,value AS __value FROM (VALUES ('Live','real'),('Simulated','simulated'),('Unclassified','unknown')) d(label,value)",
+        "refresh": 1,
+        "regexApplyTo": "value",
+        "type": "query"
+      },
+      {
+        "type": "custom",
+        "name": "risk_view",
+        "label": "Risk view",
+        "query": "Live,Demo",
+        "multi": false,
+        "includeAll": false,
+        "hide": 0,
+        "current": {
+          "text": "Live",
+          "value": "Live"
+        },
+        "options": [
+          {
+            "text": "Live",
+            "value": "Live",
+            "selected": true
+          },
+          {
+            "text": "Demo",
+            "value": "Demo",
+            "selected": false
+          }
+        ]
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "30s",
+      "1m",
+      "5m",
+      "15m"
+    ]
+  },
+  "timezone": "Asia/Ho_Chi_Minh",
+  "title": "SOAR operations overview · v2",
+  "uid": "soar-operations-en-v2",
+  "version": 1,
+  "weekStart": "monday"
+}
