@@ -1,36 +1,56 @@
-# Giám sát và ứng phó sự cố mạng trong lab SOAR
+# SOAR Network Automation
 
-Bản tham chiếu để đọc mã và kiểm thử ngoại tuyến. Python dựa trên bản xuất ngày 13/12/2026. Workflow n8n và dashboard Grafana lấy từ bản xuất ngày 14/12/2026. Schema PostgreSQL được xuất ngày 22/12/2026. Các thành phần được lưu ở những thời điểm khác nhau.
+This project monitors a simulated enterprise network and automates incident response. It handles four scenarios: Port Security violations, interface flapping, failed VTY logins on switches, and failed SSH logins on a DMZ server.
 
-## Bắt đầu từ một sự kiện
+The lab uses n8n to coordinate response decisions, PostgreSQL to store policies and incident history, and Python to verify switch ports and apply authorized VLAN changes. Moving an access port to VLAN 999 provides logical isolation at Layer 2. Interface flapping triggers an alert only.
 
-Khi switch gửi bản tin Port Security, `automation/syslog_live_forwarder.py` lọc bản tin và chuyển đến n8n. Trong `workflows/syslog.json`, theo dõi các node dưới đây.
+## Run the offline tests
 
-| Node | Câu hỏi cần trả lời |
-|---|---|
-| Record event | Hệ thống đã lưu sự kiện nào? |
-| PSEC - Find dry-run candidate | Địa chỉ và cổng có phù hợp với chính sách không? |
-| PSEC - Request actuator dry-run | Chương trình có thể chuẩn bị lệnh không? |
-| PSEC - Claim quarantine apply | Có bản ghi cấp quyền thực thi không? |
-| PSEC - Dispatch quarantine apply | Yêu cầu nào được gửi tới bridge? |
-| PSEC - Read apply result from DB | Kết quả đã được xác minh chưa? |
+From the repository root, run the following command with Python 3.
 
-Đây là các điểm đọc chính trên nhánh đủ điều kiện. Lần theo connections trong JSON để xem các nhánh từ chối. Bridge kiểm tra lại yêu cầu, còn actuator kiểm tra cổng và đọc VLAN trên switch. Chuyển VLAN chỉ cô lập logic ở lớp 2.
+```bash
+python -BS -m unittest discover -s tests -v
+```
 
-## Các thành phần khác
+The tests use synthetic switch output and relay responses to check port identity, VLAN verification, and acknowledgment handling. They run without SSH, n8n, PostgreSQL, or network devices. They do not test the live system end to end.
 
-- `workflows/syslog.json` còn xử lý lỗi VTY và cảnh báo khi cổng thay đổi trạng thái liên tục.
-- `wazuh/` chứa decoder, rule, mã đọc cảnh báo, chuyển tiếp và kiểm tra phản hồi. `workflows/wazuh.json` xử lý kết nối và lỗi xác thực SSH.
-- `automation/collector.py` thu thập SNMP. `grafana/overview.json` chứa dashboard tham chiếu.
-- Hai file `system_health.py` được giữ riêng theo máy vì nội dung khác nhau.
-- `database/schema_public.sql` là bản xuất nguyên gốc của schema public, gồm 7 bảng, 2 view và 1 hàm. Bảng events có đủ failures_60s, risk_score, risk_level và risk_version. File không kèm dữ liệu sự kiện hay ánh xạ thiết bị. Lệnh CREATE SCHEMA public có thể gặp lỗi nếu schema đã tồn tại. Chưa kiểm thử khôi phục. Không nạp vào hệ thống đang hoạt động.
+## Trace a Port Security event
 
-## Kiểm thử ngoại tuyến
+[`syslog_live_forwarder.py`](automation/syslog_live_forwarder.py) filters switch messages and forwards matching events to n8n. Follow these nodes in [the Syslog workflow](workflows/syslog.json) to trace an eligible event.
 
-Từ thư mục chứa README, dùng Python 3 và chạy `python -BS -m unittest discover -s tests -v`. Các ca dùng dữ liệu giả lập, kiểm tra nhận diện cổng, VLAN và phản hồi của relay. Không cần SSH, n8n, PostgreSQL hay thiết bị mạng. Kết quả không đại diện cho một lượt kiểm thử tích hợp.
+| Workflow node | What to check |
+| --- | --- |
+| Record event | Which event did PostgreSQL store? |
+| PSEC - Find dry-run candidate | Does the address match an eligible switch port? |
+| PSEC - Request actuator dry-run | Can the actuator prepare the proposed commands? |
+| PSEC - Claim quarantine apply | Did the workflow obtain authorization to proceed? |
+| PSEC - Dispatch quarantine apply | Which claim did the workflow send to the bridge? |
+| PSEC - Read apply result from DB | Did the actuator verify the VLAN change? |
 
-## Phạm vi sử dụng
+The [HTTP bridge](automation/actuator_http_bridge.py) rechecks the claim. The [actuator](automation/soar_actuator.py) validates the port and reads back the VLAN from the switch. A successful dry run alone does not confirm isolation. See the workflow’s `connections` section for the rejection paths.
 
-Các workflow là mẫu đã tắt, bỏ liên kết credential, thông tin instance và webhook ID, thay chat ID bằng REPLACE_CHAT_ID. Tên node, kết nối và truy vấn được giữ nguyên. Ghi chú trên canvas được rút gọn bằng tiếng Anh. Hai bản mẫu vẫn chứa logic có thể thay đổi VLAN khi cấu hình và kích hoạt. Không nhập đè workflow đang dùng.
+## Repository guide
 
-Cấu trúc thư mục phục vụ đọc mã. Các đường dẫn, địa chỉ mạng nội bộ, tên container, tên tài khoản dịch vụ và đường dẫn webhook của lab vẫn có trong mã. Cần rà lại trước khi công khai. Kho không kèm mật khẩu triển khai, bản sao VM, dữ liệu sự kiện hay cấu hình triển khai đầy đủ. Chỉ thử trong mạng lab riêng. Không chạy trực tiếp file chuyển tiếp Syslog để đọc thử vì file có mã thực thi ở cấp module.
+| Directory | Contents |
+| --- | --- |
+| [automation](automation/) | Syslog forwarder, SNMP collector, actuator, HTTP bridge, and host health checks |
+| [workflows](workflows/) | n8n workflows for switch events and Wazuh SSH alerts |
+| [wazuh](wazuh/) | SSH decoder and rule, alert relay, checkpoint handling, receipt validation, and host health checks |
+| [database](database/) | PostgreSQL schema with seven tables, two views, and one function |
+| [grafana](grafana/) | Dashboard for network monitoring and incident review |
+| [tests](tests/) | Offline tests for switch verification and relay receipts |
+
+The two `system_health.py` files contain different checks for the automation and Wazuh hosts.
+
+## Report version and scope
+
+The [snapshot cited in Appendix C](https://github.com/nguyenquockhanh264/SOAR-Network-Automation/tree/4a7330429f5a2ad0aaf9f190d448401583408aad) combines Python sources exported on 13 December 2026, n8n workflows and a Grafana dashboard exported on 14 December, and the PostgreSQL schema exported on 22 December.
+
+The `events` table includes `failures_60s`, `risk_score`, `risk_level`, and `risk_version`. The schema export contains no event records or endpoint mappings. Restoring it has not been tested. The `CREATE SCHEMA public` statement may fail if the schema already exists. Do not load the dump into a running lab database.
+
+## Lab precautions
+
+- Use an isolated lab. The workflow templates are inactive, but they can change switch VLANs once configured and enabled. Do not overwrite active workflows.
+- Credential references, instance metadata, and webhook IDs were removed. Telegram chat IDs were replaced with `REPLACE_CHAT_ID`. Node names, connections, and queries were preserved.
+- Review internal addresses, filesystem paths, container names, service accounts, and webhook paths before publishing. The repository omits deployment passwords, virtual machines, event data, and full deployment settings.
+- Read the Syslog forwarder as source code. Importing it can execute module-level code.
